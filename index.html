@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="author" content="miamorgvn">
+<title>GestureCam - Kamera Coding</title>
+<style>
+  :root{
+    --bg:#141414; --panel:rgba(24,24,27,.92); --line:#3a3a40;
+    --txt:#e8e8ea; --dim:#9a9aa2; --accent:#3f8cff; --red:#e14444;
+  }
+  *{ margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; overflow:hidden; background:var(--bg);
+    font-family:-apple-system,"Segoe UI",Roboto,Ubuntu,sans-serif; }
+  #stage{ position:fixed; inset:0; touch-action:none; cursor:crosshair; }
+
+  .chip{ position:fixed; z-index:30; background:var(--panel); border:1px solid var(--line);
+    color:var(--txt); border-radius:10px; padding:6px 12px; font-size:12px;
+    box-shadow:0 4px 14px rgba(0,0,0,.35); }
+  .hidden{ display:none !important; }
+  #brand{ top:calc(10px + env(safe-area-inset-top)); right:10px; font-weight:600; letter-spacing:.4px; }
+  #brand small{ color:var(--dim); font-weight:400; }
+
+  #recChip{ top:calc(10px + env(safe-area-inset-top)); left:10px; display:flex; align-items:center;
+    gap:7px; color:#ff6b6b; font-weight:700; border-color:#5a2426; }
+  #recChip .dot{ width:9px; height:9px; border-radius:50%; background:var(--red);
+    animation:blink 1.1s infinite; }
+  @keyframes blink{ 0%,100%{opacity:1} 50%{opacity:.15} }
+
+  #hint{ top:calc(52px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+    max-width:86vw; text-align:center; transition:opacity .3s; white-space:pre-line; }
+
+  #controls{ position:fixed; z-index:40; left:50%; transform:translateX(-50%);
+    bottom:calc(12px + env(safe-area-inset-bottom)); display:flex; gap:8px; flex-wrap:wrap;
+    justify-content:center; max-width:96vw; }
+  .btn{ appearance:none; border:1px solid var(--line); background:var(--panel); color:var(--txt);
+    border-radius:999px; padding:10px 16px; font-size:13px; font-weight:600; cursor:pointer;
+    display:flex; align-items:center; gap:7px; transition:transform .14s ease, background .2s,
+    box-shadow .2s, border-color .2s; box-shadow:0 3px 10px rgba(0,0,0,.35); user-select:none; }
+  .btn:active{ transform:scale(.93); }
+  .btn:disabled{ opacity:.42; cursor:default; }
+  .btn.primary{ background:#1d2c4d; border-color:#2f4f8f; }
+  .btn.primary.on{ animation:pulse 2.2s infinite; }
+  @keyframes pulse{ 0%,100%{ box-shadow:0 3px 10px rgba(0,0,0,.35), 0 0 0 0 rgba(63,140,255,.45); }
+    50%{ box-shadow:0 3px 10px rgba(0,0,0,.35), 0 0 0 9px rgba(63,140,255,0); } }
+  .btn.rec .dot{ width:9px; height:9px; border-radius:50%; background:#c33; transition:background .2s; }
+  .btn.rec.on{ background:#3d1719; border-color:#7d2d31; }
+  .btn.rec.on .dot{ background:var(--red); animation:blink 1.1s infinite; }
+  @media (max-width:420px){ .btn{ padding:9px 12px; font-size:12px; } }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div id="brand" class="chip">GestureCam <small>by miamorgvn</small></div>
+<div id="recChip" class="chip hidden"><span class="dot"></span>REC</div>
+<div id="hint" class="chip hidden"></div>
+
+<div id="controls">
+  <button id="btnCam" class="btn primary">Nyalakan Kamera</button>
+  <button id="btnFlip" class="btn" disabled>Ganti</button>
+  <button id="btnRec" class="btn rec" disabled><span class="dot"></span>Rekam</button>
+  <button id="btnMin" class="btn" disabled>Minimize</button>
+  <button id="btnFull" class="btn">Layar Penuh</button>
+</div>
+
+<!-- Kode sumber yang diputar di background editor -->
+<script type="text/x-src" id="src-gestures">
+// gestures.js - mengenali gestur dari 21 titik tangan
+const R = {
+  EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35,
+  PINCH: 0.30, HEART_IDX: 0.70, HEART_THUMB: 0.90
+};
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function fingerUp(p, tip, pip) {
+  return dist(p[tip], p[0]) > dist(p[pip], p[0]) * R.EXTEND;
+}
+
+function handSize(p) {
+  return Math.max(dist(p[0], p[9]), 1);
+}
+
+function thumbOut(p) {
+  const hs = handSize(p);
+  return dist(p[4], p[5]) > hs * R.THUMB_OUT &&
+         dist(p[4], p[17]) > dist(p[3], p[17]) * 1.05;
+}
+
+export function analyzeHands(raw) {
+  const hands = [];
+  for (const h of raw) {
+    const p = h.pts;
+    if (!p || p.length < 21) continue;
+    const hs = handSize(p);
+    const thumb = thumbOut(p);
+    const idx = fingerUp(p, 8, 6);
+    const mid = fingerUp(p, 12, 10);
+    const ring = fingerUp(p, 16, 14);
+    const pinky = fingerUp(p, 20, 18);
+    const count = [thumb, idx, mid, ring, pinky].filter(Boolean).length;
+
+    let g = "";
+    if (idx && pinky && !mid && !ring) g = "metal";
+    else if (!mid && !ring && !pinky && dist(p[4], p[8]) < hs * R.PINCH) g = "love";
+    else if (thumb && !idx && !mid && !ring && !pinky) {
+      const dy = p[4].y - p[2].y, dx = Math.abs(p[4].x - p[2].x);
+      if (dy > 0 && dy > dx && dy > hs * R.THUMB_DOWN) g = "rain";
+      else if (dy < 0 && -dy > dx && -dy > hs * R.THUMB_DOWN) g = "up";
+    }
+    hands.push({ pts: p, isLeft: h.isLeft, fingers: count, g });
+  }
+
+  let heart2 = false;
+  if (hands.length === 2) {
+    const a = hands[0].pts, b = hands[1].pts;
+    const hs = (handSize(a) + handSize(b)) / 2;
+    if (dist(a[8], b[8]) < hs * R.HEART_IDX &&
+        dist(a[4], b[4]) < hs * R.HEART_THUMB) {
+      heart2 = true;
+      for (const h of hands) if (!h.g) h.g = "love";
+    }
+  }
+  return { hands, heart2 };
+}
+</script>
+
+<script type="text/x-src" id="src-effects">
+// effects.js - partikel hujan/petir, love, dan disko/laser
+const HOLD = 350;
+
+export class Effects {
+  constructor() { this.reset(); }
+  reset() {
+    this.drops = []; this.hearts = []; this.bolt = null;
+    this.flash = 0; this.rainUntil = 0; this.loveUntil = 0;
+    this.discoUntil = 0; this.nextBolt = 0;
+  }
+  trigger(r) {
+    const now = performance.now();
+    if (r.rain) this.rainUntil = now + HOLD;
+    if (r.love) this.loveUntil = now + HOLD;
+    if (r.disco) this.discoUntil = now + HOLD;
+  }
+  spawnRain(w, h) {
+    if (this.drops.length >= this.maxDrops(w, h)) return;
+    for (let i = 0; i < 7; i++) {
+      this.drops.push({
+        x: Math.random() * w, y: -Math.random() * h * 0.15,
+        v: (550 + Math.random() * 450), len: (14 + Math.random() * 18)
+      });
+    }
+  }
+  maxDrops(w, h) { return 450; }
+  makeBolt(w, h) {
+    const pts = [{ x: w * (0.2 + 0.6 * Math.random()), y: 0 }];
+    let y = 0, x = pts[0].x;
+    while (y < h * 0.65) {
+      y += h * (0.04 + 0.05 * Math.random());
+      x += (Math.random() - 0.5) * w * 0.14;
+      pts.push({ x, y });
+    }
+    return pts;
+  }
+}
+</script>
+
+<script type="text/x-src" id="src-tracker">
+// hand_tracker.js - MediaPipe HandLandmarker (mode video, 2 tangan)
+import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
+
+export async function createTracker() {
+  const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+  return await HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
+    runningMode: "VIDEO",
+    numHands: 2,
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+}
+</script>
+
+<script type="text/x-src" id="src-kotlin">
+package com.gesturecam
+
+import android.graphics.PointF
+import kotlin.math.abs
+import kotlin.math.hypot
+
+enum class Gesture(val label: String) {
+    NONE(""), THUMB_UP("Jempol"), THUMB_DOWN("Jempol bawah"),
+    LOVE("Love"), METAL("Metal")
+}
+
+object GestureLogic {
+    private const val EXTEND_RATIO = 1.10f
+    private const val PINCH_RATIO = 0.30f
+
+    private fun dist(a: PointF, b: PointF) = hypot(a.x - b.x, a.y - b.y)
+
+    private fun fingerUp(p: List<PointF>, tip: Int, pip: Int) =
+        dist(p[tip], p[0]) > dist(p[pip], p[0]) * EXTEND_RATIO
+
+    fun analyze(raw: List<Pair<List<PointF>, Boolean>>): FrameResult {
+        val hands = ArrayList<HandData>()
+        for ((p, isLeft) in raw) {
+            if (p.size < 21) continue
+            val idx = fingerUp(p, 8, 6)
+            val mid = fingerUp(p, 12, 10)
+            val ring = fingerUp(p, 16, 14)
+            val pinky = fingerUp(p, 20, 18)
+            val g = when {
+                idx && pinky && !mid && !ring -> Gesture.METAL
+                !mid && !ring && !pinky &&
+                    dist(p[4], p[8]) < handSize(p) * PINCH_RATIO -> Gesture.LOVE
+                else -> Gesture.NONE
+            }
+            hands.add(HandData(p, isLeft, listOf(idx, mid, ring, pinky).count { it }, g))
+        }
+        return FrameResult(hands, imgW = 0, imgH = 0)
+    }
+}
+</script>
+<script type="module">
+/* ================= state global ================= */
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+
+const stage = document.getElementById("stage");
+const ctx = stage.getContext("2d");
+const $ = (id) => document.getElementById(id);
+const btnCam = $("btnCam"), btnFlip = $("btnFlip"), btnRec = $("btnRec"),
+      btnMin = $("btnMin"), btnFull = $("btnFull");
+const recChip = $("recChip"), hintEl = $("hint");
+
+let W = 0, H = 0, DPR = 1;
+let camOn = false, camMode = "win";     // "win" = jendela kecil | "full" = kamera penuh
+let facing = "user";
+let recording = false, recorder = null, recChunks = [];
+let tracker = null, trackerLoading = false, lastVT = -1;
+let hands = [];                          // hasil deteksi terakhir (koordinat lokal jendela)
+let winInit = false, drag = null, lastT = 0;
+
+const win = { x: 14, y: 80, w: 190, h: 253 };
+const fx = { drops: [], hearts: [], bolt: null, boltUntil: 0, flash: 0,
+             rainUntil: 0, loveUntil: 0, discoUntil: 0, nextBolt: 0 };
+
+const video = document.createElement("video");
+video.muted = true; video.playsInline = true;
+video.setAttribute("playsinline", ""); video.style.display = "none";
+document.body.appendChild(video);
+
+/* ================= pengenal gestur ================= */
+const R = { EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35,
+            PINCH: 0.30, HEART_IDX: 0.70, HEART_THUMB: 0.90 };
+const GLABEL = { rain: "Jempol bawah", love: "Love", metal: "Metal", up: "Jempol" };
+
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function fingerUp(p, tip, pip) { return dist(p[tip], p[0]) > dist(p[pip], p[0]) * R.EXTEND; }
+function handSize(p) { return Math.max(dist(p[0], p[9]), 1); }
+function thumbOut(p) {
+  const hs = handSize(p);
+  return dist(p[4], p[5]) > hs * R.THUMB_OUT &&
+         dist(p[4], p[17]) > dist(p[3], p[17]) * 1.05;
+}
+
+function analyzeHands(raw) {
+  const out = [];
+  for (const h of raw) {
+    const p = h.pts;
+    if (!p || p.length < 21) continue;
+    const hs = handSize(p);
+    const thumb = thumbOut(p);
+    const idx = fingerUp(p, 8, 6);
+    const mid = fingerUp(p, 12, 10);
+    const ring = fingerUp(p, 16, 14);
+    const pinky = fingerUp(p, 20, 18);
+    const count = [thumb, idx, mid, ring, pinky].filter(Boolean).length;
+    let g = "";
+    if (idx && pinky && !mid && !ring) g = "metal";
+    else if (!mid && !ring && !pinky && dist(p[4], p[8]) < hs * R.PINCH) g = "love";
+    else if (thumb && !idx && !mid && !ring && !pinky) {
+      const dy = p[4].y - p[2].y, dx = Math.abs(p[4].x - p[2].x);
+      if (dy > 0 && dy > dx && dy > hs * R.THUMB_DOWN) g = "rain";
+      else if (dy < 0 && -dy > dx && -dy > hs * R.THUMB_DOWN) g = "up";
+    }
+    out.push({ pts: p, isLeft: h.isLeft, fingers: count, g, gLabel: GLABEL[g] || "" });
+  }
+  let heart2 = false;
+  if (out.length === 2) {
+    const a = out[0].pts, b = out[1].pts;
+    const hs = (handSize(a) + handSize(b)) / 2;
+    if (dist(a[8], b[8]) < hs * R.HEART_IDX && dist(a[4], b[4]) < hs * R.HEART_THUMB) {
+      heart2 = true;
+      for (const h of out) if (!h.g) { h.g = "love"; h.gLabel = GLABEL.love; }
+    }
+  }
+  return { hands: out, heart2 };
+}
+
+/* ================= editor background ================= */
+const KW_CTL = new Set(("return if else for while do switch case break continue when " +
+  "try catch finally throw is as in of await yield").split(" "));
+const KW_DECL = new Set(("const let var function export import class new typeof this super " +
+  "async static get set package fun val var object interface override private public " +
+  "internal protected suspend data sealed enum companion null true false lateinit inline " +
+  "operator typealias by vararg out open abstract final const external init constructor").split(" "));
+const CLR = { def: "#D4D4D4", kw: "#C586C0", kw2: "#569CD6", str: "#CE9178",
+              com: "#6A9955", num: "#B5CEA8", anno: "#DCDCAA", type: "#4EC9B0", fun: "#DCDCAA" };
+
+function isIdStart(c) { return /[A-Za-z_$]/.test(c); }
+function isIdPart(c) { return /[A-Za-z0-9_$]/.test(c); }
+
+function runsOf(text, col) {
+  const seg = []; let i = 0;
+  while (i < col.length) {
+    const c = col[i];
+    if (c === CLR.def) { i++; continue; }
+    let j = i;
+    while (j < col.length && col[j] === c) j++;
+    seg.push(i, j - i, c); i = j;
+  }
+  return { text: text, seg: seg };
+}
+
+function highlight(src) {
+  const lines = []; let inBlock = false;
+  const rows = src.split("\n");
+  for (let ri = 0; ri < rows.length; ri++) {
+    const text = rows[ri].replace(/\r$/, ""), n = text.length;
+    const col = new Array(n).fill(CLR.def);
+    let i = 0;
+    if (inBlock) {
+      const end = text.indexOf("*/");
+      if (end < 0) {
+        for (let k = 0; k < n; k++) col[k] = CLR.com;
+        lines.push(runsOf(text, col)); continue;
+      }
+      for (let k = 0; k <= end + 1; k++) col[k] = CLR.com;
+      inBlock = false; i = end + 2;
+    }
+    while (i < n) {
+      const c = text[i];
+      if (c === "/" && text[i + 1] === "/") {
+        for (let k = i; k < n; k++) col[k] = CLR.com; i = n;
+      } else if (c === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2);
+        if (end < 0) { for (let k = i; k < n; k++) col[k] = CLR.com; i = n; inBlock = true; }
+        else { for (let k = i; k <= end + 1; k++) col[k] = CLR.com; i = end + 2; }
+      } else if (c === '"' || c === "'" || c === "`") {
+        let j = i + 1;
+        while (j < n && text[j] !== c) { if (text[j] === "\\") j++; j++; }
+        const stop = Math.min(j + 1, n);
+        for (let k = i; k < stop; k++) col[k] = CLR.str;
+        i = stop;
+      } else if (c >= "0" && c <= "9") {
+        let j = i + 1;
+        while (j < n && /[0-9._fFxXbBlL]/.test(text[j])) j++;
+        for (let k = i; k < j; k++) col[k] = CLR.num;
+        i = j;
+      } else if (c === "@") {
+        let j = i + 1;
+        while (j < n && isIdPart(text[j])) j++;
+        for (let k = i; k < j; k++) col[k] = CLR.anno;
+        i = j;
+      } else if (isIdStart(c)) {
+        let j = i;
+        while (j < n && isIdPart(text[j])) j++;
+        const w = text.slice(i, j), nxt = j < n ? text[j] : " ";
+        let cc = null;
+        if (KW_CTL.has(w)) cc = CLR.kw;
+        else if (KW_DECL.has(w)) cc = CLR.kw2;
+        else if (/[A-Z]/.test(w[0])) cc = CLR.type;
+        else if (nxt === "(") cc = CLR.fun;
+        if (cc) for (let k = i; k < j; k++) col[k] = cc;
+        i = j;
+      } else i++;
+    }
+    lines.push(runsOf(text, col));
+  }
+  return lines;
+}
+
+const FILES = [
+  { name: "gestures.js", src: $("src-gestures").textContent },
+  { name: "effects.js", src: $("src-effects").textContent },
+  { name: "hand_tracker.js", src: $("src-tracker").textContent },
+  { name: "GestureLogic.kt", src: $("src-kotlin").textContent }
+].map(function (f) { return { name: f.name, lines: highlight(f.src), total: f.src.length }; });
+
+let edFs = 12, edLineH = 17, edTabH = 24, edStatusH = 18, edActW = 0, edGutter = 0, edCw = 7;
+let edFile = 0, edTyped = 0, edScroll = 0, edBlink0 = performance.now();
+
+function edLayout() {
+  edFs = Math.min(15, Math.max(10, W / 34));
+  edLineH = edFs * 1.42;
+  edActW = W >= 320 ? 22 : 0;
+  edTabH = edActW ? 27 : 22;
+  edStatusH = H >= 520 ? 16 : 0;
+  ctx.font = edFs + "px Menlo, Consolas, monospace";
+  edCw = ctx.measureText("M").width;
+  edGutter = edCw * 3 + 8;
+}
+
+function cursorOf(f, chars) {
+  let c = chars;
+  for (let li = 0; li < f.lines.length; li++) {
+    const l = f.lines[li].text.length + 1;
+    if (c < l) return { line: li, col: Math.max(0, c) };
+    c -= l;
+  }
+  const li = Math.max(0, f.lines.length - 1);
+  return { line: li, col: f.lines[li] ? f.lines[li].text.length : 0 };
+}
+
+const MONO = "Menlo, Consolas, monospace";
+
+function drawEditor(dt, now) {
+  ctx.fillStyle = "#1E1E1E"; ctx.fillRect(0, 0, W, H);
+  const f = FILES[edFile];
+  edTyped += 430 * dt;
+  if (edTyped >= f.total + 60) { edFile = (edFile + 1) % FILES.length; edTyped = 0; edScroll = 0; }
+
+  const cur = cursorOf(f, Math.min(edTyped | 0, f.total));
+  const areaTop = edTabH, areaBot = H - edStatusH;
+  const target = Math.max(0, cur.line * edLineH - (areaBot - areaTop) * 0.58);
+  edScroll += (target - edScroll) * Math.min(1, dt * 6);
+  const maxS = Math.max(0, f.lines.length * edLineH - (areaBot - areaTop));
+  const sc = Math.min(Math.max(0, edScroll), maxS);
+  const first = Math.max(0, Math.floor(sc / edLineH));
+  const vis = Math.ceil((areaBot - areaTop) / edLineH) + 2;
+  const last = Math.min(f.lines.length - 1, first + vis);
+
+  if (edActW) {
+    ctx.fillStyle = "#333333"; ctx.fillRect(0, 0, edActW, H);
+    ctx.fillStyle = "#8A8A8A";
+    for (let i = 0; i < 5; i++) ctx.fillRect(5, edTabH + 12 + i * 21, 9, 9);
+  }
+  ctx.fillStyle = "#252526"; ctx.fillRect(edActW, 0, W, edTabH);
+  const tabW = Math.min(W - edActW - 24, 200);
+  ctx.fillStyle = "#1E1E1E"; ctx.fillRect(edActW, 0, tabW, edTabH);
+  ctx.fillStyle = "#A19E9C"; ctx.beginPath(); ctx.arc(edActW + 9, edTabH / 2, 2.2, 0, 7); ctx.fill();
+  ctx.fillStyle = CLR.def; ctx.font = (edFs * 0.86) + "px " + MONO;
+  ctx.fillText(f.name, edActW + 15, edTabH / 2 + edFs * 0.3);
+  ctx.strokeStyle = "#3C3C3C"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(edActW, edTabH); ctx.lineTo(W, edTabH); ctx.stroke();
+
+  ctx.save(); ctx.beginPath(); ctx.rect(edActW, areaTop, W - edActW, areaBot - areaTop); ctx.clip();
+  const hlY = areaTop + cur.line * edLineH - sc;
+  if (hlY >= areaTop - edLineH && hlY <= areaBot) {
+    ctx.fillStyle = "#2A2D2E"; ctx.fillRect(edActW, hlY, W - edActW, edLineH);
+  }
+  ctx.font = edFs + "px " + MONO;
+  ctx.fillStyle = "#858585";
+  for (let li = first; li <= last; li++) {
+    const y = areaTop + li * edLineH - sc + edLineH * 0.78;
+    if (y < areaTop - edLineH || y > areaBot + edLineH) continue;
+    const s = String(li + 1);
+    ctx.fillText(s, edActW + edGutter - 4 - s.length * edCw, y);
+  }
+  let consumed = 0;
+  for (let li = first; li <= last; li++) {
+    const L = f.lines[li];
+    const y = areaTop + li * edLineH - sc + edLineH * 0.78;
+    const on = y >= areaTop - edLineH && y <= areaBot + edLineH;
+    let budget = (edTyped | 0) - consumed;
+    if (on && budget > 0) {
+      let x = edActW + edGutter, si = 0, idx = 0;
+      while (idx < L.text.length && budget > 0) {
+        let len = L.text.length - idx, color = CLR.def;
+        if (si * 3 + 2 < L.seg.length) {
+          const s = L.seg[si * 3], l2 = L.seg[si * 3 + 1];
+          if (idx >= s + l2) { si++; continue; }
+          len = idx < s ? s - idx : Math.min(len, s + l2 - idx);
+          if (idx >= s) color = L.seg[si * 3 + 2];
+        }
+        len = Math.min(len, budget);
+        ctx.fillStyle = color;
+        ctx.fillText(L.text.slice(idx, idx + len), x, y);
+        x += len * edCw; idx += len; budget -= len;
+      }
+    }
+    consumed += L.text.length + 1;
+  }
+  const blink = (((now - edBlink0) / 530) | 0) % 2 === 0;
+  if (blink && (edTyped | 0) <= f.total) {
+    const cy = areaTop + cur.line * edLineH - sc;
+    if (cy >= areaTop && cy <= areaBot - edLineH * 0.2) {
+      ctx.fillStyle = "#AEAFAD";
+      ctx.fillRect(edActW + edGutter + cur.col * edCw, cy + edLineH * 0.12, edFs * 0.56, edLineH * 0.8);
+    }
+  }
+  ctx.restore();
+
+  const mmW = 54;
+  if (W - mmW > edActW + edGutter + 60) {
+    const areaH = areaBot - areaTop;
+    const scale = areaH / Math.max(1, f.lines.length * edLineH);
+    for (let li = 0; li < f.lines.length; li++) {
+      const len = f.lines[li].text.length;
+      if (!len) continue;
+      const y = areaTop + li * edLineH * scale;
+      if (y < areaTop || y > areaBot) continue;
+      ctx.fillStyle = (li * edLineH >= sc && li * edLineH <= sc + areaH) ? "#6E7681" : "#444C56";
+      ctx.fillRect(W - mmW + 4, y, mmW * Math.min(len, 120) / 120 * 0.85, Math.max(1, edLineH * scale * 0.6));
+    }
+  }
+  if (edStatusH) {
+    ctx.fillStyle = "#007ACC"; ctx.fillRect(0, H - edStatusH, W, edStatusH);
+    ctx.fillStyle = "#FFFFFF"; ctx.font = (edFs * 0.78) + "px " + MONO;
+    ctx.fillText("miamorgvn 2026   main", 8, H - edStatusH / 2 + edFs * 0.28);
+    const right = "Ln " + (cur.line + 1) + ", Col " + (cur.col + 1) + "   UTF-8";
+    ctx.fillText(right, W - ctx.measureText(right).width - 8, H - edStatusH / 2 + edFs * 0.28);
+  }
+}
+
+/* ================= kamera ================= */
+function showHint(msg, ms) {
+  hintEl.textContent = msg;
+  hintEl.classList.remove("hidden");
+  clearTimeout(showHint.t);
+  showHint.t = setTimeout(function () { hintEl.classList.add("hidden"); }, ms || 2600);
+}
+
+async function startCam() {
+  try {
+    showHint("Meminta izin kamera...");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    camOn = true; lastVT = -1;
+    btnCam.textContent = "Matikan Kamera";
+    btnCam.classList.add("on");
+    btnFlip.disabled = false; btnRec.disabled = false; btnMin.disabled = false;
+    showHint("Kamera aktif. Tunjukkan tanganmu ke kamera.");
+    loadTracker();
+  } catch (e) {
+    camOn = false;
+    showHint("Kamera gagal dibuka (" + (e.name || "error") + "). Izinkan kamera di browser lalu coba lagi.", 6000);
+  }
+}
+
+function stopCam() {
+  if (video.srcObject) video.srcObject.getTracks().forEach(function (t) { t.stop(); });
+  video.srcObject = null;
+  camOn = false; hands = [];
+  fx.drops = []; fx.hearts = []; fx.bolt = null; fx.flash = 0;
+  btnCam.textContent = "Nyalakan Kamera";
+  btnCam.classList.remove("on");
+  btnFlip.disabled = true; btnRec.disabled = true; btnMin.disabled = true;
+  if (recording && recorder && recorder.state !== "inactive") recorder.stop();
+}
+
+async function flipCam() {
+  facing = facing === "user" ? "environment" : "user";
+  if (!camOn) return;
+  try {
+    if (video.srcObject) video.srcObject.getTracks().forEach(function (t) { t.stop(); });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    lastVT = -1;
+  } catch (e) {
+    showHint("Gagal ganti kamera, kembali ke kamera sebelumnya.", 3000);
+    facing = facing === "user" ? "environment" : "user";
+  }
+}
+
+async function loadTracker() {
+  if (tracker || trackerLoading) return;
+  trackerLoading = true;
+  try {
+    const vision = await import(CDN + "/vision_bundle.mjs");
+    const files = await vision.FilesetResolver.forVisionTasks(CDN + "/wasm");
+    const opts = function (delegate) {
+      return {
+        baseOptions: { modelAssetPath: MODEL_URL, delegate: delegate },
+        runningMode: "VIDEO", numHands: 2,
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      };
+    };
+    try { tracker = await vision.HandLandmarker.createFromOptions(files, opts("GPU")); }
+    catch (e) { tracker = await vision.HandLandmarker.createFromOptions(files, opts("CPU")); }
+    showHint("Deteksi tangan siap.");
+  } catch (e) {
+    tracker = null;
+    showHint("Efek tangan nonaktif (pustaka tidak termuat). Kamera tetap jalan.", 5000);
+  }
+  trackerLoading = false;
+}
+
+function toHands(res) {
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  const s = Math.max(win.w / vw, win.h / vh);
+  const dx = (win.w - vw * s) / 2, dy = (win.h - vh * s) / 2;
+  const mirror = facing === "user";
+  const lms = res && res.landmarks ? res.landmarks : [];
+  const hnd = res && (res.handedness || res.handednesses) || [];
+  const raw = [];
+  for (let i = 0; i < lms.length; i++) {
+    const pts = [];
+    for (let k = 0; k < lms[i].length; k++) {
+      let lx = dx + lms[i][k].x * vw * s, ly = dy + lms[i][k].y * vh * s;
+      if (mirror) lx = win.w - lx;
+      pts.push({ x: lx, y: ly });
+    }
+    const cat = hnd[i] && hnd[i][0];
+    const name = cat ? cat.categoryName : "Left";
+    raw.push({ pts: pts, isLeft: mirror ? name === "Left" : name === "Right" });
+  }
+  const r = analyzeHands(raw);
+  return r.hands;
+}
+
+/* ================= efek partikel ================= */
+function areaFactor(w, h) {
+  const ref = 1080 * 2280;
+  return Math.max(0.4, Math.min(1, (w * h) / ref));
+}
+function maxDrops(w, h) { return Math.round(Math.max(100, Math.min(450, 450 * areaFactor(w, h)))); }
+function maxHearts(w, h) { return Math.round(Math.max(60, Math.min(250, 250 * areaFactor(w, h)))); }
+
+function makeBolt(w, h) {
+  const pts = [{ x: w * (0.2 + 0.6 * Math.random()), y: 0 }];
+  let y = 0, x = pts[0].x;
+  while (y < h * 0.65) {
+    y += h * (0.04 + 0.05 * Math.random());
+    x += (Math.random() - 0.5) * w * 0.14;
+    pts.push({ x: x, y: y });
+  }
+  return pts;
+}
+
+function updateEffects(now, dt, w, h) {
+  const rainOn = now < fx.rainUntil, loveOn = now < fx.loveUntil, discoOn = now < fx.discoUntil;
+  if (rainOn) {
+    if (fx.drops.length < maxDrops(w, h)) {
+      for (let i = 0; i < 7; i++) {
+        fx.drops.push({
+          x: Math.random() * w, y: -Math.random() * h * 0.15,
+          v: 550 + Math.random() * 450, len: 14 + Math.random() * 18
+        });
+      }
+    }
+    if (now >= fx.nextBolt) {
+      fx.bolt = makeBolt(w, h); fx.boltUntil = now + 230; fx.flash = 0.65;
+      fx.nextBolt = now + 900 + Math.random() * 1600;
+    }
+  }
+  if (loveOn && fx.hearts.length < maxHearts(w, h)) {
+    for (let i = 0; i < 2; i++) {
+      fx.hearts.push({
+        x: Math.random() * w, y: h + 20, v: 130 + Math.random() * 220,
+        s: 18 + Math.random() * 30, c: HEART_COLORS[(Math.random() * HEART_COLORS.length) | 0],
+        sway: 8 + Math.random() * 22, ph: Math.random() * 6.28, life: 1
+      });
+    }
+  }
+  const u = Math.max(0.7, w / 360);
+  for (let i = fx.drops.length - 1; i >= 0; i--) {
+    const d = fx.drops[i];
+    d.y += d.v * u * dt;
+    if (d.y - d.len > h) fx.drops.splice(i, 1);
+  }
+  for (let i = fx.hearts.length - 1; i >= 0; i--) {
+    const t = fx.hearts[i];
+    t.y -= t.v * u * dt;
+    t.life -= dt * 0.2;
+    if (t.life <= 0 || t.y < -t.s) fx.hearts.splice(i, 1);
+  }
+  if (fx.flash > 0) fx.flash = Math.max(0, fx.flash - dt * 3.2);
+  if (fx.bolt && now >= fx.boltUntil) fx.bolt = null;
+  return { rainOn: rainOn, loveOn: loveOn, discoOn: discoOn };
+}
+
+const HEART_COLORS = ["#FF1744", "#FF4081", "#F50057", "#FF80AB", "#E91E63"];
+const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+              [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+function heartPath(cx, cy, s) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + s * 0.35);
+  ctx.bezierCurveTo(cx - s * 0.95, cy - s * 0.1, cx - s * 0.5, cy - s * 0.85, cx, cy - s * 0.35);
+  ctx.bezierCurveTo(cx + s * 0.5, cy - s * 0.85, cx + s * 0.95, cy - s * 0.1, cx, cy + s * 0.35);
+  ctx.closePath();
+}
+
+function drawEffects(now, dt, w, h, st) {
+  const u = Math.max(0.7, w / 360);
+  if (st.discoOn) {
+    const t = now / 1000, hue = (t * 90) % 360;
+    ctx.fillStyle = "hsla(" + hue + ",80%,55%,0.22)";
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 5; i++) {
+      const cx = w * (0.5 + 0.45 * Math.sin(t * (0.8 + i * 0.37) + i));
+      const cy = h * (0.5 + 0.4 * Math.cos(t * (0.6 + i * 0.29) + i * 2));
+      ctx.fillStyle = "hsla(" + ((hue + i * 72) % 360) + ",85%,55%,0.28)";
+      ctx.beginPath(); ctx.arc(cx, cy, 90 * u, 0, 7); ctx.fill();
+    }
+    const len = Math.hypot(w, h);
+    ctx.lineCap = "round";
+    for (let i = 0; i < 10; i++) {
+      const fromTop = i < 5;
+      const ox = w * ((i % 5) / 4), oy = fromTop ? 0 : h;
+      const ang = (fromTop ? Math.PI / 2 : -Math.PI / 2) + Math.sin(t * (1.2 + i * 0.35) + i * 1.7) * 0.95;
+      const ex = ox + Math.cos(ang) * len, ey = oy + Math.sin(ang) * len;
+      ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,55%,0.27)";
+      ctx.lineWidth = 12 * u;
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,60%,0.9)";
+      ctx.lineWidth = 3.2 * u;
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+    }
+  }
+  if (fx.drops.length) {
+    ctx.strokeStyle = "rgba(190,215,255,0.67)";
+    ctx.lineWidth = 1.6 * u; ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let i = 0; i < fx.drops.length; i++) {
+      const d = fx.drops[i];
+      ctx.moveTo(d.x - d.len * 0.1 * u, d.y - d.len * u);
+      ctx.lineTo(d.x, d.y);
+    }
+    ctx.stroke();
+  }
+  if (fx.flash > 0) {
+    ctx.fillStyle = "rgba(255,255,255," + fx.flash.toFixed(3) + ")";
+    ctx.fillRect(0, 0, w, h);
+  }
+  if (fx.bolt && fx.bolt.length > 1) {
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(170,200,255,0.43)"; ctx.lineWidth = 12 * u;
+    ctx.beginPath(); ctx.moveTo(fx.bolt[0].x, fx.bolt[0].y);
+    for (let i = 1; i < fx.bolt.length; i++) ctx.lineTo(fx.bolt[i].x, fx.bolt[i].y);
+    ctx.stroke();
+    ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 3.5 * u;
+    ctx.stroke();
+  }
+  for (let i = 0; i < fx.hearts.length; i++) {
+    const t = fx.hearts[i];
+    const alpha = Math.max(0, Math.min(1, t.life * 1.6));
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = t.c;
+    heartPath(t.x + Math.sin(t.ph + (1 - t.life) * 7) * t.sway * u, t.y, t.s * u);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawSkeleton() {
+  const u = Math.max(0.7, win.w / 360);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (let i = 0; i < hands.length; i++) {
+    const hd = hands[i], p = hd.pts;
+    ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = 2 * u;
+    ctx.beginPath();
+    for (let k = 0; k < CONN.length; k++) {
+      ctx.moveTo(win.x + p[CONN[k][0]].x, win.y + p[CONN[k][0]].y);
+      ctx.lineTo(win.x + p[CONN[k][1]].x, win.y + p[CONN[k][1]].y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = "rgb(255,40,40)";
+    for (let k = 0; k < p.length; k++) {
+      ctx.beginPath(); ctx.arc(win.x + p[k].x, win.y + p[k].y, 3.5 * u, 0, 7); ctx.fill();
+    }
+    if (win.w >= 200) {
+      ctx.font = "700 " + Math.round(12 * u) + "px sans-serif";
+      ctx.strokeStyle = "rgba(0,0,0,0.8)"; ctx.lineWidth = 3;
+      const tx = win.x + 8, ty = win.y + 34;
+      const s1 = (hd.isLeft ? "Kiri" : "Kanan") + ": " + hd.fingers + " jari";
+      ctx.strokeText(s1, tx, ty); ctx.fillStyle = "#3CFF5A"; ctx.fillText(s1, tx, ty);
+      if (hd.gLabel) {
+        ctx.strokeText(hd.gLabel, tx, ty + 16 * u);
+        ctx.fillStyle = "#50E6FF"; ctx.fillText(hd.gLabel, tx, ty + 16 * u);
+      }
+    }
+  }
+}
+
+/* ================= jendela kamera ================= */
+function rrPath(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
+  const r2 = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + r2, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r2);
+  ctx.arcTo(x + w, y + h, x, y + h, r2);
+  ctx.arcTo(x, y + h, x, y, r2);
+  ctx.arcTo(x, y, x + w, y, r2);
+  ctx.closePath();
+}
+
+function drawCam(now, dt) {
+  const w = win.w, h = win.h;
+  const clipped = camMode === "win";
+  ctx.save();
+  if (clipped) { rrPath(win.x, win.y, w, h, 12); ctx.clip(); }
+  else { ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); }
+
+  if (video.readyState >= 2) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const s = Math.max(w / vw, h / vh), dx = (w - vw * s) / 2, dy = (h - vh * s) / 2;
+    if (facing === "user") {
+      ctx.save();
+      ctx.translate(win.x + w, 0); ctx.scale(-1, 1);
+      ctx.drawImage(video, win.x + w - (win.x + dx) - vw * s, win.y + dy, vw * s, vh * s);
+      ctx.restore();
+    } else {
+      ctx.drawImage(video, win.x + dx, win.y + dy, vw * s, vh * s);
+    }
+  } else {
+    ctx.fillStyle = "#000"; ctx.fillRect(win.x, win.y, w, h);
+  }
+
+  const st = updateEffects(now, dt, w, h);
+  drawEffects(now, dt, w, h, st);
+  drawSkeleton();
+
+  if (clipped) {
+    ctx.fillStyle = "rgba(22,22,26,0.92)";
+    ctx.fillRect(win.x, win.y, w, 20);
+    ctx.fillStyle = "#EDEDED";
+    ctx.font = "700 10px -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.fillText("Hand Effects", win.x + 8, win.y + 13.5);
+    ctx.fillStyle = "#9a9aa2";
+    ctx.fillRect(win.x + w - 32, win.y + 8, 8, 1.6);
+    ctx.strokeStyle = "#9a9aa2"; ctx.lineWidth = 1;
+    ctx.strokeRect(win.x + w - 16.5, win.y + 6.5, 7, 7);
+  }
+  ctx.restore();
+
+  if (clipped) {
+    rrPath(win.x - 0.75, win.y - 0.75, w + 1.5, h + 1.5, 12);
+    ctx.strokeStyle = "#4a4a52"; ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+}
+
+/* ================= layout & input ================= */
+function layoutWin() {
+  if (camMode === "full") { win.x = 0; win.y = 0; win.w = W; win.h = H; return; }
+  win.w = Math.max(150, Math.min(Math.round(W * 0.34), 270));
+  win.h = Math.round(win.w * 4 / 3);
+  const maxH = Math.round(H * 0.55);
+  if (win.h > maxH) { win.h = maxH; win.w = Math.round(win.h * 3 / 4); }
+  const bottomLimit = H - edStatusH - win.h - 78;
+  if (!winInit) { win.x = 12; win.y = Math.max(10, bottomLimit); winInit = true; }
+  win.x = Math.max(10, Math.min(win.x, W - win.w - 10));
+  win.y = Math.max(10, Math.min(win.y, Math.max(10, bottomLimit)));
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  stage.width = Math.round(W * DPR);
+  stage.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  edLayout();
+  layoutWin();
+}
+window.addEventListener("resize", resize);
+resize();
+
+stage.addEventListener("pointerdown", function (e) {
+  if (!camOn || camMode !== "win") return;
+  const px = e.clientX, py = e.clientY;
+  if (px >= win.x && px <= win.x + win.w && py >= win.y && py <= win.y + win.h) {
+    drag = { px: px, py: py, wx: win.x, wy: win.y, moved: false };
+    try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  }
+});
+stage.addEventListener("pointermove", function (e) {
+  if (!drag) return;
+  const dx = e.clientX - drag.px, dy = e.clientY - drag.py;
+  if (!drag.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) drag.moved = true;
+  if (drag.moved) {
+    win.x = Math.max(10, Math.min(drag.wx + dx, W - win.w - 10));
+    win.y = Math.max(10, Math.min(drag.wy + dy, H - win.h - 78));
+  }
+});
+stage.addEventListener("pointerup", function () { drag = null; });
+stage.addEventListener("pointercancel", function () { drag = null; });
+
+/* ================= tombol ================= */
+btnCam.addEventListener("click", function () { camOn ? stopCam() : startCam(); });
+btnFlip.addEventListener("click", flipCam);
+btnMin.addEventListener("click", function () {
+  if (!camOn) return;
+  camMode = camMode === "win" ? "full" : "win";
+  fx.drops = []; fx.hearts = []; fx.bolt = null; fx.flash = 0;
+  layoutWin();
+  btnMin.textContent = camMode === "win" ? "Minimize" : "Perbesar";
+  showHint(camMode === "win" ? "Kamera dikecilkan. Geser jendela bebas." : "Kamera layar penuh.", 2200);
+});
+btnFull.addEventListener("click", function () {
+  try {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+    else if (document.documentElement.webkitRequestFullscreen) document.documentElement.webkitRequestFullscreen();
+  } catch (e) {}
+});
+document.addEventListener("fullscreenchange", function () {
+  btnFull.textContent = document.fullscreenElement ? "Keluar Penuh" : "Layar Penuh";
+});
+
+/* ================= perekam ================= */
+function pickMime() {
+  if (typeof MediaRecorder === "undefined") return null;
+  const ms = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
+  for (let i = 0; i < ms.length; i++) {
+    try { if (MediaRecorder.isTypeSupported(ms[i])) return ms[i]; } catch (e) {}
+  }
+  return "";
+}
+btnRec.addEventListener("click", function () {
+  if (recording) { if (recorder && recorder.state !== "inactive") recorder.stop(); return; }
+  const mime = pickMime();
+  if (mime === null) { showHint("Perekaman tidak didukung browser ini.", 4000); return; }
+  try {
+    recChunks = [];
+    recorder = new MediaRecorder(stage.captureStream(30), mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = function (e) { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = function () {
+      const blob = new Blob(recChunks, { type: recorder.mimeType || "video/webm" });
+      const ext = (recorder.mimeType || "").indexOf("mp4") >= 0 ? "mp4" : "webm";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "gesturecam-" + new Date().toISOString().replace(/[:.]/g, "-") + "." + ext;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      recording = false;
+      btnRec.classList.remove("on");
+      recChip.classList.add("hidden");
+      showHint("Rekaman tersimpan ke folder unduhan.", 4000);
+    };
+    recorder.start(250);
+    recording = true;
+    btnRec.classList.add("on");
+    recChip.classList.remove("hidden");
+    showHint("Merekam... ketuk Rekam lagi untuk berhenti.", 3000);
+  } catch (e) {
+    showHint("Perekaman gagal dimulai: " + e.message, 4000);
+  }
+});
+
+/* ================= loop utama ================= */
+function detect() {
+  if (!tracker || !camOn || video.readyState < 2 || video.currentTime === lastVT) return;
+  lastVT = video.currentTime;
+  try {
+    const res = tracker.detectForVideo(video, performance.now());
+    hands = toHands(res);
+    const now = performance.now();
+    let rain = false, love = false, disco = false;
+    for (let i = 0; i < hands.length; i++) {
+      if (hands[i].g === "rain") rain = true;
+      if (hands[i].g === "love") love = true;
+      if (hands[i].g === "metal") disco = true;
+    }
+    if (rain) fx.rainUntil = now + 350;
+    if (love) fx.loveUntil = now + 350;
+    if (disco) fx.discoUntil = now + 350;
+  } catch (e) { /* frame berikutnya dicoba lagi */ }
+}
+
+function loop(now) {
+  const dt = lastT ? Math.min(0.1, Math.max(0.001, (now - lastT) / 1000)) : 0.016;
+  lastT = now;
+  if (camMode === "win") drawEditor(dt, now);
+  else { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); }
+  if (camOn) { detect(); drawCam(now, dt); }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+showHint("Nyalakan kamera untuk mulai. Geser jendela kamera bebas setelah minimize.", 4000);
+</script>
+</body>
+</html>
