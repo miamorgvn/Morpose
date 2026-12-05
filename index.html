@@ -62,15 +62,20 @@
   <button id="btnFlip" class="btn" disabled>Ganti</button>
   <button id="btnRec" class="btn rec" disabled><span class="dot"></span>Rekam</button>
   <button id="btnMin" class="btn" disabled>Minimize</button>
+  <button id="btnTheme" class="btn">Tema: Kode</button>
   <button id="btnFull" class="btn">Layar Penuh</button>
 </div>
 
 <!-- Kode sumber yang diputar di background editor -->
 <script type="text/x-src" id="src-gestures">
 // gestures.js - mengenali gestur dari 21 titik tangan
+// Guard biar gestur ga saling nabrak:
+//  - love (pinch) ditolak kalau jempol nempel jari tengah -> itu kepalan (jempol bawah)
+//  - metal ditolak kalau jempol & telunjuk lagi nempel -> lagi pinch
 const R = {
   EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35,
-  PINCH: 0.30, HEART_IDX: 0.70, HEART_THUMB: 0.90
+  PINCH: 0.30, NOT_FIST: 0.55, NOT_PINCH: 0.55,
+  HEART_IDX: 0.70, HEART_THUMB: 0.90
 };
 
 function dist(a, b) {
@@ -105,8 +110,10 @@ export function analyzeHands(raw) {
     const count = [thumb, idx, mid, ring, pinky].filter(Boolean).length;
 
     let g = "";
-    if (idx && pinky && !mid && !ring) g = "metal";
-    else if (!mid && !ring && !pinky && dist(p[4], p[8]) < hs * R.PINCH) g = "love";
+    if (idx && pinky && !mid && !ring && dist(p[4], p[8]) > hs * R.NOT_PINCH) g = "metal";
+    else if (!mid && !ring && !pinky &&
+             dist(p[4], p[8]) < hs * R.PINCH &&
+             dist(p[4], p[12]) > hs * R.NOT_FIST) g = "love";
     else if (thumb && !idx && !mid && !ring && !pinky) {
       const dy = p[4].y - p[2].y, dx = Math.abs(p[4].x - p[2].x);
       if (dy > 0 && dy > dx && dy > hs * R.THUMB_DOWN) g = "rain";
@@ -130,7 +137,9 @@ export function analyzeHands(raw) {
 </script>
 
 <script type="text/x-src" id="src-effects">
-// effects.js - partikel hujan/petir, love, dan disko/laser
+// effects.js - hujan/petir & spam love di jendela kamera.
+// Lampu disko digambar di background (di belakang jendela kamera),
+// jadi cahayanya nggak nutupin muka. Jumlah partikel nyesuaiin luas area.
 const HOLD = 350;
 
 export class Effects {
@@ -146,31 +155,44 @@ export class Effects {
     if (r.love) this.loveUntil = now + HOLD;
     if (r.disco) this.discoUntil = now + HOLD;
   }
+  maxDrops(w, h) {
+    const ref = 1080 * 2280;
+    const f = Math.max(0.35, Math.min(1, (w * h) / ref));
+    return Math.round(450 * f);
+  }
   spawnRain(w, h) {
     if (this.drops.length >= this.maxDrops(w, h)) return;
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 5; i++) {
       this.drops.push({
         x: Math.random() * w, y: -Math.random() * h * 0.15,
-        v: (550 + Math.random() * 450), len: (14 + Math.random() * 18)
+        v: 550 + Math.random() * 450, len: 14 + Math.random() * 18
       });
     }
   }
-  maxDrops(w, h) { return 450; }
-  makeBolt(w, h) {
-    const pts = [{ x: w * (0.2 + 0.6 * Math.random()), y: 0 }];
-    let y = 0, x = pts[0].x;
-    while (y < h * 0.65) {
-      y += h * (0.04 + 0.05 * Math.random());
-      x += (Math.random() - 0.5) * w * 0.14;
-      pts.push({ x, y });
+  // disko: 5 bola lampu + 10 laser dari tepi. Kalau ada safeRect (area wajah),
+  // bola dan laser yang menembusnya digeser/dilewati.
+  discoBg(g, now, w, h, safeRect) {
+    const t = now / 1000, hue = (t * 90) % 360;
+    g.fillStyle = "hsla(" + hue + ",80%,55%,0.14)";
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 5; i++) {
+      const cx = w * (0.5 + 0.42 * Math.sin(t * (0.8 + i * 0.37) + i));
+      const cy = h * (0.5 + 0.40 * Math.cos(t * (0.6 + i * 0.29) + i * 2));
+      const r = Math.min(w, h) * 0.42;
+      const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+      gr.addColorStop(0, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0.33)");
+      gr.addColorStop(1, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0)");
+      g.fillStyle = gr;
+      g.fillRect(cx - r, cy - r, r * 2, r * 2);
     }
-    return pts;
   }
 }
 </script>
 
 <script type="text/x-src" id="src-tracker">
 // hand_tracker.js - MediaPipe HandLandmarker (mode video, 2 tangan)
+// Deteksi dibatasi tiap 2 frame video (sekitar 15 fps) supaya hemat baterai;
+// efek digambar tetap 60 fps, jadi gerakannya tetap halus.
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
 
 export async function createTracker() {
@@ -201,6 +223,8 @@ enum class Gesture(val label: String) {
 object GestureLogic {
     private const val EXTEND_RATIO = 1.10f
     private const val PINCH_RATIO = 0.30f
+    private const val NOT_FIST_RATIO = 0.55f
+    private const val NOT_PINCH_RATIO = 0.55f
 
     private fun dist(a: PointF, b: PointF) = hypot(a.x - b.x, a.y - b.y)
 
@@ -211,14 +235,17 @@ object GestureLogic {
         val hands = ArrayList<HandData>()
         for ((p, isLeft) in raw) {
             if (p.size < 21) continue
+            val hs = handSize(p)
             val idx = fingerUp(p, 8, 6)
             val mid = fingerUp(p, 12, 10)
             val ring = fingerUp(p, 16, 14)
             val pinky = fingerUp(p, 20, 18)
             val g = when {
-                idx && pinky && !mid && !ring -> Gesture.METAL
+                idx && pinky && !mid && !ring &&
+                    dist(p[4], p[8]) > hs * NOT_PINCH_RATIO -> Gesture.METAL
                 !mid && !ring && !pinky &&
-                    dist(p[4], p[8]) < handSize(p) * PINCH_RATIO -> Gesture.LOVE
+                    dist(p[4], p[8]) < hs * PINCH_RATIO &&
+                    dist(p[4], p[12]) > hs * NOT_FIST_RATIO -> Gesture.LOVE
                 else -> Gesture.NONE
             }
             hands.add(HandData(p, isLeft, listOf(idx, mid, ring, pinky).count { it }, g))
@@ -236,29 +263,40 @@ const stage = document.getElementById("stage");
 const ctx = stage.getContext("2d");
 const $ = (id) => document.getElementById(id);
 const btnCam = $("btnCam"), btnFlip = $("btnFlip"), btnRec = $("btnRec"),
-      btnMin = $("btnMin"), btnFull = $("btnFull");
+      btnMin = $("btnMin"), btnFull = $("btnFull"), btnTheme = $("btnTheme");
 const recChip = $("recChip"), hintEl = $("hint");
 
 let W = 0, H = 0, DPR = 1;
 let camOn = false, camMode = "win";     // "win" = jendela kecil | "full" = kamera penuh
 let facing = "user";
 let recording = false, recorder = null, recChunks = [];
-let tracker = null, trackerLoading = false, lastVT = -1;
+let tracker = null, trackerLoading = false, lastVT = -1, vFrame = 0;
 let hands = [];                          // hasil deteksi terakhir (koordinat lokal jendela)
 let winInit = false, drag = null, lastT = 0;
+let theme = 0;                           // 0 = editor kode | 1 = aurora
+let lastBgDraw = 0, bgDt = 0;
 
 const win = { x: 14, y: 80, w: 190, h: 253 };
 const fx = { drops: [], hearts: [], bolt: null, boltUntil: 0, flash: 0,
              rainUntil: 0, loveUntil: 0, discoUntil: 0, nextBolt: 0 };
+
+// Debounce gestur: efek baru nyala kalau gestur stabil ~3 frame deteksi (±0,2 detik),
+// biar gerakan tangan di tengah transisi ga bikin efek saling nabrak.
+const deb = { rain: 0, love: 0, disco: 0, rainOn: false, loveOn: false, discoOn: false };
 
 const video = document.createElement("video");
 video.muted = true; video.playsInline = true;
 video.setAttribute("playsinline", ""); video.style.display = "none";
 document.body.appendChild(video);
 
+// Background dirender ke kanvas terpisah, diperbarui 20 fps lalu di-blit 1x per frame.
+// Editor berat (ratusan teks) jadi ga kompetisi sama kamera di kanvas utama.
+const bgCan = document.createElement("canvas");
+const bgCtx = bgCan.getContext("2d");
+
 /* ================= pengenal gestur ================= */
-const R = { EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35,
-            PINCH: 0.30, HEART_IDX: 0.70, HEART_THUMB: 0.90 };
+const R = { EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35, PINCH: 0.30,
+            NOT_FIST: 0.55, NOT_PINCH: 0.55, HEART_IDX: 0.70, HEART_THUMB: 0.90 };
 const GLABEL = { rain: "Jempol bawah", love: "Love", metal: "Metal", up: "Jempol" };
 
 function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
@@ -283,8 +321,13 @@ function analyzeHands(raw) {
     const pinky = fingerUp(p, 20, 18);
     const count = [thumb, idx, mid, ring, pinky].filter(Boolean).length;
     let g = "";
-    if (idx && pinky && !mid && !ring) g = "metal";
-    else if (!mid && !ring && !pinky && dist(p[4], p[8]) < hs * R.PINCH) g = "love";
+    // metal: telunjuk+kelingking, DAN jempol jauh dari telunjuk (bukan lagi pinch)
+    if (idx && pinky && !mid && !ring && dist(p[4], p[8]) > hs * R.NOT_PINCH) g = "metal";
+    // love: pinch, DAN jempol jauh dari jari tengah (kepalan jempol-bawah punya jempol
+    // menempel jari tengah, jadi ga lolos ke sini)
+    else if (!mid && !ring && !pinky &&
+             dist(p[4], p[8]) < hs * R.PINCH &&
+             dist(p[4], p[12]) > hs * R.NOT_FIST) g = "love";
     else if (thumb && !idx && !mid && !ring && !pinky) {
       const dy = p[4].y - p[2].y, dx = Math.abs(p[4].x - p[2].x);
       if (dy > 0 && dy > dx && dy > hs * R.THUMB_DOWN) g = "rain";
@@ -304,7 +347,7 @@ function analyzeHands(raw) {
   return { hands: out, heart2 };
 }
 
-/* ================= editor background ================= */
+/* ================= highlight kode ================= */
 const KW_CTL = new Set(("return if else for while do switch case break continue when " +
   "try catch finally throw is as in of await yield").split(" "));
 const KW_DECL = new Set(("const let var function export import class new typeof this super " +
@@ -394,8 +437,11 @@ const FILES = [
   { name: "GestureLogic.kt", src: $("src-kotlin").textContent }
 ].map(function (f) { return { name: f.name, lines: highlight(f.src), total: f.src.length }; });
 
+/* ================= tema background ================= */
+const MONO = "Menlo, Consolas, monospace";
 let edFs = 12, edLineH = 17, edTabH = 24, edStatusH = 18, edActW = 0, edGutter = 0, edCw = 7;
 let edFile = 0, edTyped = 0, edScroll = 0, edBlink0 = performance.now();
+let auroraDots = [];
 
 function edLayout() {
   edFs = Math.min(15, Math.max(10, W / 34));
@@ -403,8 +449,8 @@ function edLayout() {
   edActW = W >= 320 ? 22 : 0;
   edTabH = edActW ? 27 : 22;
   edStatusH = H >= 520 ? 16 : 0;
-  ctx.font = edFs + "px Menlo, Consolas, monospace";
-  edCw = ctx.measureText("M").width;
+  bgCtx.font = edFs + "px " + MONO;
+  edCw = bgCtx.measureText("M").width;
   edGutter = edCw * 3 + 8;
 }
 
@@ -419,10 +465,19 @@ function cursorOf(f, chars) {
   return { line: li, col: f.lines[li] ? f.lines[li].text.length : 0 };
 }
 
-const MONO = "Menlo, Consolas, monospace";
+function drawStatusBar(g, line, col, dark) {
+  if (!edStatusH) return;
+  g.fillStyle = dark ? "rgba(10,12,26,0.88)" : "#007ACC";
+  g.fillRect(0, H - edStatusH, W, edStatusH);
+  g.fillStyle = "#FFFFFF";
+  g.font = (edFs * 0.78) + "px " + MONO;
+  g.fillText("miamorgvn 2026", 8, H - edStatusH / 2 + edFs * 0.28);
+  const right = dark ? "Tema: Aurora" : "Ln " + (line + 1) + ", Col " + (col + 1) + "   UTF-8";
+  g.fillText(right, W - g.measureText(right).width - 8, H - edStatusH / 2 + edFs * 0.28);
+}
 
-function drawEditor(dt, now) {
-  ctx.fillStyle = "#1E1E1E"; ctx.fillRect(0, 0, W, H);
+function drawEditor(g, dt, now) {
+  g.fillStyle = "#1E1E1E"; g.fillRect(0, 0, W, H);
   const f = FILES[edFile];
   edTyped += 430 * dt;
   if (edTyped >= f.total + 60) { edFile = (edFile + 1) % FILES.length; edTyped = 0; edScroll = 0; }
@@ -438,31 +493,31 @@ function drawEditor(dt, now) {
   const last = Math.min(f.lines.length - 1, first + vis);
 
   if (edActW) {
-    ctx.fillStyle = "#333333"; ctx.fillRect(0, 0, edActW, H);
-    ctx.fillStyle = "#8A8A8A";
-    for (let i = 0; i < 5; i++) ctx.fillRect(5, edTabH + 12 + i * 21, 9, 9);
+    g.fillStyle = "#333333"; g.fillRect(0, 0, edActW, H);
+    g.fillStyle = "#8A8A8A";
+    for (let i = 0; i < 5; i++) g.fillRect(5, edTabH + 12 + i * 21, 9, 9);
   }
-  ctx.fillStyle = "#252526"; ctx.fillRect(edActW, 0, W, edTabH);
+  g.fillStyle = "#252526"; g.fillRect(edActW, 0, W, edTabH);
   const tabW = Math.min(W - edActW - 24, 200);
-  ctx.fillStyle = "#1E1E1E"; ctx.fillRect(edActW, 0, tabW, edTabH);
-  ctx.fillStyle = "#A19E9C"; ctx.beginPath(); ctx.arc(edActW + 9, edTabH / 2, 2.2, 0, 7); ctx.fill();
-  ctx.fillStyle = CLR.def; ctx.font = (edFs * 0.86) + "px " + MONO;
-  ctx.fillText(f.name, edActW + 15, edTabH / 2 + edFs * 0.3);
-  ctx.strokeStyle = "#3C3C3C"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(edActW, edTabH); ctx.lineTo(W, edTabH); ctx.stroke();
+  g.fillStyle = "#1E1E1E"; g.fillRect(edActW, 0, tabW, edTabH);
+  g.fillStyle = "#A19E9C"; g.beginPath(); g.arc(edActW + 9, edTabH / 2, 2.2, 0, 7); g.fill();
+  g.fillStyle = CLR.def; g.font = (edFs * 0.86) + "px " + MONO;
+  g.fillText(f.name, edActW + 15, edTabH / 2 + edFs * 0.3);
+  g.strokeStyle = "#3C3C3C"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(edActW, edTabH); g.lineTo(W, edTabH); g.stroke();
 
-  ctx.save(); ctx.beginPath(); ctx.rect(edActW, areaTop, W - edActW, areaBot - areaTop); ctx.clip();
+  g.save(); g.beginPath(); g.rect(edActW, areaTop, W - edActW, areaBot - areaTop); g.clip();
   const hlY = areaTop + cur.line * edLineH - sc;
   if (hlY >= areaTop - edLineH && hlY <= areaBot) {
-    ctx.fillStyle = "#2A2D2E"; ctx.fillRect(edActW, hlY, W - edActW, edLineH);
+    g.fillStyle = "#2A2D2E"; g.fillRect(edActW, hlY, W - edActW, edLineH);
   }
-  ctx.font = edFs + "px " + MONO;
-  ctx.fillStyle = "#858585";
+  g.font = edFs + "px " + MONO;
+  g.fillStyle = "#858585";
   for (let li = first; li <= last; li++) {
     const y = areaTop + li * edLineH - sc + edLineH * 0.78;
     if (y < areaTop - edLineH || y > areaBot + edLineH) continue;
     const s = String(li + 1);
-    ctx.fillText(s, edActW + edGutter - 4 - s.length * edCw, y);
+    g.fillText(s, edActW + edGutter - 4 - s.length * edCw, y);
   }
   let consumed = 0;
   for (let li = first; li <= last; li++) {
@@ -481,8 +536,8 @@ function drawEditor(dt, now) {
           if (idx >= s) color = L.seg[si * 3 + 2];
         }
         len = Math.min(len, budget);
-        ctx.fillStyle = color;
-        ctx.fillText(L.text.slice(idx, idx + len), x, y);
+        g.fillStyle = color;
+        g.fillText(L.text.slice(idx, idx + len), x, y);
         x += len * edCw; idx += len; budget -= len;
       }
     }
@@ -492,11 +547,11 @@ function drawEditor(dt, now) {
   if (blink && (edTyped | 0) <= f.total) {
     const cy = areaTop + cur.line * edLineH - sc;
     if (cy >= areaTop && cy <= areaBot - edLineH * 0.2) {
-      ctx.fillStyle = "#AEAFAD";
-      ctx.fillRect(edActW + edGutter + cur.col * edCw, cy + edLineH * 0.12, edFs * 0.56, edLineH * 0.8);
+      g.fillStyle = "#AEAFAD";
+      g.fillRect(edActW + edGutter + cur.col * edCw, cy + edLineH * 0.12, edFs * 0.56, edLineH * 0.8);
     }
   }
-  ctx.restore();
+  g.restore();
 
   const mmW = 54;
   if (W - mmW > edActW + edGutter + 60) {
@@ -507,17 +562,59 @@ function drawEditor(dt, now) {
       if (!len) continue;
       const y = areaTop + li * edLineH * scale;
       if (y < areaTop || y > areaBot) continue;
-      ctx.fillStyle = (li * edLineH >= sc && li * edLineH <= sc + areaH) ? "#6E7681" : "#444C56";
-      ctx.fillRect(W - mmW + 4, y, mmW * Math.min(len, 120) / 120 * 0.85, Math.max(1, edLineH * scale * 0.6));
+      g.fillStyle = (li * edLineH >= sc && li * edLineH <= sc + areaH) ? "#6E7681" : "#444C56";
+      g.fillRect(W - mmW + 4, y, mmW * Math.min(len, 120) / 120 * 0.85, Math.max(1, edLineH * scale * 0.6));
     }
   }
-  if (edStatusH) {
-    ctx.fillStyle = "#007ACC"; ctx.fillRect(0, H - edStatusH, W, edStatusH);
-    ctx.fillStyle = "#FFFFFF"; ctx.font = (edFs * 0.78) + "px " + MONO;
-    ctx.fillText("miamorgvn 2026   main", 8, H - edStatusH / 2 + edFs * 0.28);
-    const right = "Ln " + (cur.line + 1) + ", Col " + (cur.col + 1) + "   UTF-8";
-    ctx.fillText(right, W - ctx.measureText(right).width - 8, H - edStatusH / 2 + edFs * 0.28);
+  drawStatusBar(g, cur.line, cur.col, false);
+}
+
+function seedAurora() {
+  auroraDots = [];
+  const n = Math.min(26, Math.max(12, Math.round(W * H / 22000)));
+  for (let i = 0; i < n; i++) {
+    auroraDots.push({ x: Math.random() * W, y: Math.random() * H,
+      r: 1 + Math.random() * 2.2, v: 6 + Math.random() * 16,
+      a: 0.10 + Math.random() * 0.18, ph: Math.random() * 6.28 });
   }
+}
+
+const AURORA = [["63,140,255", 0.34], ["192,90,255", 0.30], ["43,224,200", 0.26]];
+
+function drawAurora(g, dt, now) {
+  g.fillStyle = "#0d1024"; g.fillRect(0, 0, W, H);
+  const t = now / 1000;
+  for (let i = 0; i < AURORA.length; i++) {
+    const cx = W * (0.5 + 0.34 * Math.sin(t * (0.11 + 0.05 * i) + i * 2.1));
+    const cy = H * (0.42 + 0.30 * Math.cos(t * (0.09 + 0.04 * i) + i * 1.3));
+    const r = Math.min(W, H) * (0.42 + 0.08 * Math.sin(t * 0.13 + i));
+    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, "rgba(" + AURORA[i][0] + "," + AURORA[i][1] + ")");
+    gr.addColorStop(1, "rgba(" + AURORA[i][0] + ",0)");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, W, H);
+  }
+  for (let i = 0; i < auroraDots.length; i++) {
+    const d = auroraDots[i];
+    d.y -= d.v * dt;
+    if (d.y < -8) { d.y = H + 8; d.x = Math.random() * W; }
+    g.fillStyle = "rgba(255,255,255," + d.a.toFixed(2) + ")";
+    g.beginPath();
+    g.arc(d.x + Math.sin(t * 0.7 + d.ph) * 6, d.y, d.r, 0, 7);
+    g.fill();
+  }
+  drawStatusBar(g, 0, 0, true);
+}
+
+function drawBackground(now, dt) {
+  bgDt += dt;
+  if (now - lastBgDraw >= 50 && bgCan.width > 0) {
+    lastBgDraw = now;
+    if (theme === 0) drawEditor(bgCtx, bgDt, now);
+    else drawAurora(bgCtx, bgDt, now);
+    bgDt = 0;
+  }
+  ctx.drawImage(bgCan, 0, 0, W, H);
 }
 
 /* ================= kamera ================= */
@@ -528,16 +625,22 @@ function showHint(msg, ms) {
   showHint.t = setTimeout(function () { hintEl.classList.add("hidden"); }, ms || 2600);
 }
 
+// Tanpa width/height paksaan: browser HP bebas kasih orientasi native,
+// jadi video portrait tetap portrait (nggak dipaksa landscape lalu kepotong).
+function camConstraints() {
+  return {
+    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 640 } },
+    audio: false
+  };
+}
+
 async function startCam() {
   try {
     showHint("Meminta izin kamera...");
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false
-    });
+    const stream = await navigator.mediaDevices.getUserMedia(camConstraints());
     video.srcObject = stream;
     await video.play();
-    camOn = true; lastVT = -1;
+    camOn = true; lastVT = -1; vFrame = 0;
     btnCam.textContent = "Matikan Kamera";
     btnCam.classList.add("on");
     btnFlip.disabled = false; btnRec.disabled = false; btnMin.disabled = false;
@@ -549,11 +652,18 @@ async function startCam() {
   }
 }
 
+function resetFx() {
+  fx.drops = []; fx.hearts = []; fx.bolt = null; fx.flash = 0;
+  fx.rainUntil = 0; fx.loveUntil = 0; fx.discoUntil = 0;
+  deb.rain = 0; deb.love = 0; deb.disco = 0;
+  deb.rainOn = false; deb.loveOn = false; deb.discoOn = false;
+}
+
 function stopCam() {
   if (video.srcObject) video.srcObject.getTracks().forEach(function (t) { t.stop(); });
   video.srcObject = null;
   camOn = false; hands = [];
-  fx.drops = []; fx.hearts = []; fx.bolt = null; fx.flash = 0;
+  resetFx();
   btnCam.textContent = "Nyalakan Kamera";
   btnCam.classList.remove("on");
   btnFlip.disabled = true; btnRec.disabled = true; btnMin.disabled = true;
@@ -565,13 +675,10 @@ async function flipCam() {
   if (!camOn) return;
   try {
     if (video.srcObject) video.srcObject.getTracks().forEach(function (t) { t.stop(); });
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false
-    });
+    const stream = await navigator.mediaDevices.getUserMedia(camConstraints());
     video.srcObject = stream;
     await video.play();
-    lastVT = -1;
+    lastVT = -1; vFrame = 0;
   } catch (e) {
     showHint("Gagal ganti kamera, kembali ke kamera sebelumnya.", 3000);
     facing = facing === "user" ? "environment" : "user";
@@ -603,10 +710,23 @@ async function loadTracker() {
   trackerLoading = false;
 }
 
-function toHands(res) {
+// Penempatan video di dalam jendela: mode jendela pakai cover (isi penuh, potong sisi),
+// kamera penuh otomatis pindah ke contain kalau rasio beda jauh - biar layar kamera
+// nggak kepotong di HP portrait.
+function camRect() {
   const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
-  const s = Math.max(win.w / vw, win.h / vh);
-  const dx = (win.w - vw * s) / 2, dy = (win.h - vh * s) / 2;
+  const sw = win.w / vw, sh = win.h / vh;
+  const cover = Math.max(sw, sh);
+  let s = cover, mode = "cover";
+  if (camMode === "full" && Math.min(sw, sh) / cover < 0.62) {
+    s = Math.min(sw, sh); mode = "contain";
+  }
+  return { vw: vw, vh: vh, s: s, dx: (win.w - vw * s) / 2, dy: (win.h - vh * s) / 2, mode: mode };
+}
+
+function toHands(res) {
+  if (video.readyState < 2) return [];
+  const cr = camRect();
   const mirror = facing === "user";
   const lms = res && res.landmarks ? res.landmarks : [];
   const hnd = res && (res.handedness || res.handednesses) || [];
@@ -614,7 +734,7 @@ function toHands(res) {
   for (let i = 0; i < lms.length; i++) {
     const pts = [];
     for (let k = 0; k < lms[i].length; k++) {
-      let lx = dx + lms[i][k].x * vw * s, ly = dy + lms[i][k].y * vh * s;
+      let lx = cr.dx + lms[i][k].x * cr.vw * cr.s, ly = cr.dy + lms[i][k].y * cr.vh * cr.s;
       if (mirror) lx = win.w - lx;
       pts.push({ x: lx, y: ly });
     }
@@ -622,17 +742,20 @@ function toHands(res) {
     const name = cat ? cat.categoryName : "Left";
     raw.push({ pts: pts, isLeft: mirror ? name === "Left" : name === "Right" });
   }
-  const r = analyzeHands(raw);
-  return r.hands;
+  return analyzeHands(raw).hands;
 }
 
 /* ================= efek partikel ================= */
 function areaFactor(w, h) {
   const ref = 1080 * 2280;
-  return Math.max(0.4, Math.min(1, (w * h) / ref));
+  return Math.max(0.35, Math.min(1, (w * h) / ref));
 }
-function maxDrops(w, h) { return Math.round(Math.max(100, Math.min(450, 450 * areaFactor(w, h)))); }
-function maxHearts(w, h) { return Math.round(Math.max(60, Math.min(250, 250 * areaFactor(w, h)))); }
+function maxDrops(w, h) { return Math.round(450 * areaFactor(w, h)); }
+function maxHearts(w, h) { return Math.round(250 * areaFactor(w, h)); }
+
+const HEART_COLORS = ["#FF1744", "#FF4081", "#F50057", "#FF80AB", "#E91E63"];
+const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+              [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 
 function makeBolt(w, h) {
   const pts = [{ x: w * (0.2 + 0.6 * Math.random()), y: 0 }];
@@ -646,10 +769,10 @@ function makeBolt(w, h) {
 }
 
 function updateEffects(now, dt, w, h) {
-  const rainOn = now < fx.rainUntil, loveOn = now < fx.loveUntil, discoOn = now < fx.discoUntil;
+  const rainOn = now < fx.rainUntil, loveOn = now < fx.loveUntil;
   if (rainOn) {
     if (fx.drops.length < maxDrops(w, h)) {
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 5; i++) {
         fx.drops.push({
           x: Math.random() * w, y: -Math.random() * h * 0.15,
           v: 550 + Math.random() * 450, len: 14 + Math.random() * 18
@@ -684,12 +807,7 @@ function updateEffects(now, dt, w, h) {
   }
   if (fx.flash > 0) fx.flash = Math.max(0, fx.flash - dt * 3.2);
   if (fx.bolt && now >= fx.boltUntil) fx.bolt = null;
-  return { rainOn: rainOn, loveOn: loveOn, discoOn: discoOn };
 }
-
-const HEART_COLORS = ["#FF1744", "#FF4081", "#F50057", "#FF80AB", "#E91E63"];
-const CONN = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
-              [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
 
 function heartPath(cx, cy, s) {
   ctx.beginPath();
@@ -699,33 +817,8 @@ function heartPath(cx, cy, s) {
   ctx.closePath();
 }
 
-function drawEffects(now, dt, w, h, st) {
+function drawEffects(now, dt, w, h) {
   const u = Math.max(0.7, w / 360);
-  if (st.discoOn) {
-    const t = now / 1000, hue = (t * 90) % 360;
-    ctx.fillStyle = "hsla(" + hue + ",80%,55%,0.22)";
-    ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 5; i++) {
-      const cx = w * (0.5 + 0.45 * Math.sin(t * (0.8 + i * 0.37) + i));
-      const cy = h * (0.5 + 0.4 * Math.cos(t * (0.6 + i * 0.29) + i * 2));
-      ctx.fillStyle = "hsla(" + ((hue + i * 72) % 360) + ",85%,55%,0.28)";
-      ctx.beginPath(); ctx.arc(cx, cy, 90 * u, 0, 7); ctx.fill();
-    }
-    const len = Math.hypot(w, h);
-    ctx.lineCap = "round";
-    for (let i = 0; i < 10; i++) {
-      const fromTop = i < 5;
-      const ox = w * ((i % 5) / 4), oy = fromTop ? 0 : h;
-      const ang = (fromTop ? Math.PI / 2 : -Math.PI / 2) + Math.sin(t * (1.2 + i * 0.35) + i * 1.7) * 0.95;
-      const ex = ox + Math.cos(ang) * len, ey = oy + Math.sin(ang) * len;
-      ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,55%,0.27)";
-      ctx.lineWidth = 12 * u;
-      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
-      ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,60%,0.9)";
-      ctx.lineWidth = 3.2 * u;
-      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
-    }
-  }
   if (fx.drops.length) {
     ctx.strokeStyle = "rgba(190,215,255,0.67)";
     ctx.lineWidth = 1.6 * u; ctx.lineCap = "round";
@@ -774,9 +867,12 @@ function drawSkeleton() {
     }
     ctx.stroke();
     ctx.fillStyle = "rgb(255,40,40)";
+    ctx.beginPath();
     for (let k = 0; k < p.length; k++) {
-      ctx.beginPath(); ctx.arc(win.x + p[k].x, win.y + p[k].y, 3.5 * u, 0, 7); ctx.fill();
+      ctx.moveTo(win.x + p[k].x + 3.5 * u, win.y + p[k].y);
+      ctx.arc(win.x + p[k].x, win.y + p[k].y, 3.5 * u, 0, 7);
     }
+    ctx.fill();
     if (win.w >= 200) {
       ctx.font = "700 " + Math.round(12 * u) + "px sans-serif";
       ctx.strokeStyle = "rgba(0,0,0,0.8)"; ctx.lineWidth = 3;
@@ -791,7 +887,7 @@ function drawSkeleton() {
   }
 }
 
-/* ================= jendela kamera ================= */
+/* ================= jendela kamera & lampu disko ================= */
 function rrPath(x, y, w, h, r) {
   ctx.beginPath();
   if (ctx.roundRect) { ctx.roundRect(x, y, w, h, r); return; }
@@ -804,6 +900,78 @@ function rrPath(x, y, w, h, r) {
   ctx.closePath();
 }
 
+// Mode jendela: lampu disko digambar di background (sebelum jendela), jadi
+// otomatis di belakang muka. Mode kamera penuh: lampu digambar di depan video
+// tapi dijauhkan dari area tengah (wajah tetap jelas).
+function drawDiscoBg(now) {
+  if (now >= fx.discoUntil) return;
+  const t = now / 1000, hue = (t * 90) % 360;
+  const u = Math.max(0.7, Math.min(W, H) / 500);
+  ctx.fillStyle = "hsla(" + hue + ",80%,55%,0.14)";
+  ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 5; i++) {
+    const cx = W * (0.5 + 0.42 * Math.sin(t * (0.8 + i * 0.37) + i));
+    const cy = H * (0.5 + 0.40 * Math.cos(t * (0.6 + i * 0.29) + i * 2));
+    const r = 150 * u;
+    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0.33)");
+    gr.addColorStop(1, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  const len = Math.hypot(W, H);
+  ctx.lineCap = "round";
+  for (let i = 0; i < 10; i++) {
+    const fromTop = i < 5;
+    const ox = W * ((i % 5) / 4), oy = fromTop ? 0 : H;
+    const ang = (fromTop ? Math.PI / 2 : -Math.PI / 2) + Math.sin(t * (1.2 + i * 0.35) + i * 1.7) * 0.95;
+    const ex = ox + Math.cos(ang) * len, ey = oy + Math.sin(ang) * len;
+    ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,55%,0.24)";
+    ctx.lineWidth = 12 * u;
+    ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,60%,0.55)";
+    ctx.lineWidth = 3 * u;
+    ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+  }
+}
+
+function drawDiscoFront(t, hue, w, h) {
+  const u = Math.max(0.7, Math.min(w, h) / 500);
+  const safe = { x: win.x + w * 0.16, y: win.y + h * 0.14, w: w * 0.68, h: h * 0.64 };
+  for (let i = 0; i < 5; i++) {
+    let cx = win.x + w * (0.5 + 0.42 * Math.sin(t * (0.8 + i * 0.37) + i));
+    let cy = win.y + h * (0.5 + 0.40 * Math.cos(t * (0.6 + i * 0.29) + i * 2));
+    if (cx > safe.x && cx < safe.x + safe.w) {
+      cx = cx < safe.x + safe.w / 2 ? safe.x - 110 * u : safe.x + safe.w + 110 * u;
+    }
+    if (cy > safe.y && cy < safe.y + safe.h) {
+      cy = cy < safe.y + safe.h / 2 ? safe.y - 110 * u : safe.y + safe.h + 110 * u;
+    }
+    const r = 120 * u;
+    const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    gr.addColorStop(0, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0.30)");
+    gr.addColorStop(1, "hsla(" + ((hue + i * 72) % 360) + ",85%,60%,0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  const len = Math.hypot(w, h);
+  ctx.lineCap = "round";
+  for (let i = 0; i < 10; i++) {
+    const fromTop = i < 5;
+    const ox = win.x + w * ((i % 5) / 4), oy = fromTop ? win.y : win.y + h;
+    const ang = (fromTop ? Math.PI / 2 : -Math.PI / 2) + Math.sin(t * (1.2 + i * 0.35) + i * 1.7) * 0.95;
+    const ex = ox + Math.cos(ang) * len, ey = oy + Math.sin(ang) * len;
+    const mx = (ox + ex) / 2, my = (oy + ey) / 2;
+    if (mx > safe.x && mx < safe.x + safe.w && my > safe.y && my < safe.y + safe.h) continue;
+    ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,55%,0.20)";
+    ctx.lineWidth = 11 * u;
+    ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.strokeStyle = "hsla(" + ((hue * 1.5 + i * 36) % 360) + ",85%,60%,0.50)";
+    ctx.lineWidth = 2.6 * u;
+    ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ex, ey); ctx.stroke();
+  }
+}
+
 function drawCam(now, dt) {
   const w = win.w, h = win.h;
   const clipped = camMode === "win";
@@ -811,23 +979,34 @@ function drawCam(now, dt) {
   if (clipped) { rrPath(win.x, win.y, w, h, 12); ctx.clip(); }
   else { ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); }
 
-  if (video.readyState >= 2) {
-    const vw = video.videoWidth, vh = video.videoHeight;
-    const s = Math.max(w / vw, h / vh), dx = (w - vw * s) / 2, dy = (h - vh * s) / 2;
+  const cr = video.readyState >= 2 ? camRect() : null;
+  if (cr) {
+    if (cr.mode === "contain") {
+      ctx.fillStyle = "#0b0b0e"; ctx.fillRect(win.x, win.y, w, h);
+    }
+    const dw = cr.vw * cr.s, dh = cr.vh * cr.s;
     if (facing === "user") {
       ctx.save();
       ctx.translate(win.x + w, 0); ctx.scale(-1, 1);
-      ctx.drawImage(video, win.x + w - (win.x + dx) - vw * s, win.y + dy, vw * s, vh * s);
+      ctx.drawImage(video, win.x + w - (win.x + cr.dx) - dw, win.y + cr.dy, dw, dh);
       ctx.restore();
     } else {
-      ctx.drawImage(video, win.x + dx, win.y + dy, vw * s, vh * s);
+      ctx.drawImage(video, win.x + cr.dx, win.y + cr.dy, dw, dh);
     }
   } else {
     ctx.fillStyle = "#000"; ctx.fillRect(win.x, win.y, w, h);
   }
 
-  const st = updateEffects(now, dt, w, h);
-  drawEffects(now, dt, w, h, st);
+  const discoOn = now < fx.discoUntil;
+  if (discoOn) {
+    const t = now / 1000, hue = (t * 90) % 360;
+    ctx.fillStyle = "hsla(" + hue + ",80%,55%,0.10)";
+    ctx.fillRect(win.x, win.y, w, h);
+    if (!clipped) drawDiscoFront(t, hue, w, h);
+  }
+
+  updateEffects(now, dt, w, h);
+  drawEffects(now, dt, w, h);
   drawSkeleton();
 
   if (clipped) {
@@ -864,13 +1043,19 @@ function layoutWin() {
 }
 
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
   W = window.innerWidth; H = window.innerHeight;
+  DPR = Math.min(window.devicePixelRatio || 1, W > 900 ? 2 : 1.5);
   stage.width = Math.round(W * DPR);
   stage.height = Math.round(H * DPR);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const bs = theme === 0 ? Math.min(DPR, 1.3) : Math.min(DPR, 0.75);
+  bgCan.width = Math.max(1, Math.round(W * bs));
+  bgCan.height = Math.max(1, Math.round(H * bs));
+  bgCtx.setTransform(bs, 0, 0, bs, 0, 0);
   edLayout();
   layoutWin();
+  seedAurora();
+  lastBgDraw = 0; bgDt = 0;
 }
 window.addEventListener("resize", resize);
 resize();
@@ -906,6 +1091,12 @@ btnMin.addEventListener("click", function () {
   layoutWin();
   btnMin.textContent = camMode === "win" ? "Minimize" : "Perbesar";
   showHint(camMode === "win" ? "Kamera dikecilkan. Geser jendela bebas." : "Kamera layar penuh.", 2200);
+});
+btnTheme.addEventListener("click", function () {
+  theme = (theme + 1) % 2;
+  btnTheme.textContent = theme === 0 ? "Tema: Kode" : "Tema: Aurora";
+  resize();
+  showHint(theme === 0 ? "Tema editor kode." : "Tema aurora, paling ringan.", 1800);
 });
 btnFull.addEventListener("click", function () {
   try {
@@ -960,35 +1151,50 @@ btnRec.addEventListener("click", function () {
 });
 
 /* ================= loop utama ================= */
+function stepDeb(k, present) {
+  deb[k] = present ? Math.min(3, deb[k] + 1) : Math.max(0, deb[k] - 1);
+  if (deb[k] >= 3) deb[k + "On"] = true;
+  else if (deb[k] === 0) deb[k + "On"] = false;
+}
+
 function detect() {
   if (!tracker || !camOn || video.readyState < 2 || video.currentTime === lastVT) return;
   lastVT = video.currentTime;
+  vFrame++;
+  if (vFrame % 2) return;   // deteksi tiap 2 frame video (±15 fps) biar ringan
   try {
     const res = tracker.detectForVideo(video, performance.now());
     hands = toHands(res);
-    const now = performance.now();
     let rain = false, love = false, disco = false;
     for (let i = 0; i < hands.length; i++) {
       if (hands[i].g === "rain") rain = true;
       if (hands[i].g === "love") love = true;
       if (hands[i].g === "metal") disco = true;
     }
-    if (rain) fx.rainUntil = now + 350;
-    if (love) fx.loveUntil = now + 350;
-    if (disco) fx.discoUntil = now + 350;
+    stepDeb("rain", rain);
+    stepDeb("love", love);
+    stepDeb("disco", disco);
+    const now = performance.now();
+    if (deb.rainOn) fx.rainUntil = now + 350;
+    if (deb.loveOn) fx.loveUntil = now + 350;
+    if (deb.discoOn) fx.discoUntil = now + 350;
   } catch (e) { /* frame berikutnya dicoba lagi */ }
 }
 
 function loop(now) {
   const dt = lastT ? Math.min(0.1, Math.max(0.001, (now - lastT) / 1000)) : 0.016;
   lastT = now;
-  if (camMode === "win") drawEditor(dt, now);
-  else { ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); }
+  if (camMode === "win") {
+    drawBackground(now, dt);
+    drawDiscoBg(now);
+  } else {
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  }
   if (camOn) { detect(); drawCam(now, dt); }
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-showHint("Nyalakan kamera untuk mulai. Geser jendela kamera bebas setelah minimize.", 4000);
+showHint("Nyalakan kamera untuk mulai. Tombol Tema ganti background, Minimize kecilkan kamera.", 4000);
 </script>
 </body>
 </html>
