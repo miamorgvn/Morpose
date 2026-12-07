@@ -1,44 +1,42 @@
-# GestureCam
+# Morpose
 
-Kamera coding overlay di browser, terinspirasi tren video "coding + jendela kamera kecil":
-editor kode gelap yang mengetik sendiri sebagai background, jendela kamera melayang yang bisa
-digeser dan di-minimize, deteksi tangan (MediaPipe) dengan efek gestur, mode kamera layar penuh,
-dan tombol rekam yang menyimpan video langsung ke HP. Murni web - satu file `index.html`,
-tanpa build step, tanpa framework.
+Kamera gestur di browser: kamera full-screen native (mulus, stabil 30fps), deteksi tangan
+(MediaPipe) yang bisa di-on/off, efek gestur, dan party light cutout lewat gestur.
+Murni web - satu file `index.html`, tanpa build step, tanpa framework.
 
 ## Fitur web
 
-- **Dua tema background**, ganti lewat tombol **Tema**:
-  - *Kode* - editor VS Code style: animasi ngetik, syntax highlighting, nomor baris, minimap,
-    memutar kode sumber project ini sendiri.
-  - *Aurora* - gradient gelap bergerak pelan + titik cahaya, paling ringan.
-- **Jendela kamera minimize**: setelah kamera nyala, ketuk **Minimize** agar kamera jadi
-  jendela kecil bergaya jendela "Hand Effects". Geser jendelanya ke mana saja, ketuk
-  **Perbesar** untuk kembali.
-- **Kamera layar penuh tanpa terpotong**: di HP portrait, kalau rasio video berbeda jauh
-  dari layar, kamera otomatis pakai mode *fit* (tidak memotong layar).
-- **Deteksi tangan** (MediaPipe HandLandmarker, 2 tangan) dengan kerangka tangan, label
-  kiri/kanan + jumlah jari, dan efek. Efek baru menyala kalau gestur stabil ±0,2 detik,
-  jadi transisi gerakan tangan tidak bikin efek saling nabrak:
+- **Kamera full-screen native**: video langsung dari hardware lewat `<video>` element
+  (bukan canvas), jadi tetap lancar 30fps walau HP kentang. Canvas efek transparan
+  di atasnya cuma digambar pas ada efek aktif - sisanya nyaris tanpa beban CPU.
+- **Hand tracking bisa ON/OFF** (tombol **Tracking**, default OFF biar buka aplikasi
+  ringan). Kalau OFF: kamera polos, CPU aman. Kalau ON: MediaPipe HandLandmarker
+  (2 tangan) jalan dengan kerangka tangan + label kiri/kanan + jumlah jari. Deteksi
+  dibatasi ±15 fps biar hemat.
+- **Efek gestur** (nyala kalau gestur stabil ±0,2 detik, jadi transisi tangan ga bikin
+  efek saling nabrak):
   | Gestur | Efek |
   |---|---|
   | Jempol ke bawah (mengepal) | Hujan + petir |
   | Love (jempol + telunjuk nempel, atau hati dua tangan) | Spam hati |
-  | Metal (telunjuk + kelingking) | Disko + laser |
-- **Lampu disko di belakang, bukan di depan muka**: bola cahaya + laser digambar di layer
-  background (di belakang jendela kamera). Di mode kamera penuh, lampu otomatis dijauhkan
-  dari area tengah layar sehingga wajah tetap jelas.
-- **Rekam layar**: video .webm (atau .mp4 di Safari) tersimpan otomatis ke folder unduhan.
-- **Ringan di HP**: background dirender ke kanvas terpisah 20 fps lalu di-blit sekali per
-  frame, deteksi tangan dibatasi ±15 fps, resolusi kanvas dibatasi, partikel menyesuaikan
-  luas area. Mobile-first - tidak perlu mode "situs desktop".
+  | Metal (telunjuk + kelingking) | **Party light** - badan di-cutout, background diganti lampu disko (ibarat pasang greenscreen lalu diisi efek party) |
+- **Party light cutout**: pas gestur metal, badan lu dipotong dari background pakai selfie
+  segmentation dan background aslinya diganti lampu disko (bola cahaya + laser) - cahaya
+  selalu di belakang badan, kayak lu lagi make greenscreen tapi isinya efek party.
+- **Rekam HD 720p**: video di-encode 8 Mbps (sebelumnya default rendah = burik) di
+  kanvas rekaman 720x1280, 30fps, **termasuk audio mic**. Format mengikuti yang
+  didukung browser: `mp4` (H.264, langsung bisa masuk CapCut) duluan, fallback `.webm`.
+- **Mobile-first**: tombol-tombolnya ringkes - Nyalakan Kamera, Ganti, Tracking, Rekam,
+  Layar Penuh.
 
 ## Cara pakai
 
 1. Buka situsnya.
 2. Ketuk **Nyalakan Kamera**, izinkan akses kamera.
-3. (Opsional) **Minimize** supaya background kelihatan, geser jendelanya, ganti **Tema**.
-4. Ketuk **Rekam** untuk mulai, ketuk lagi untuk berhenti - file langsung terunduh.
+3. (Opsional) Ketuk **Tracking** untuk nyalain deteksi tangan + efek gestur.
+4. Tunjukkan tangan: jempol bawah = hujan+petir, love = hati, metal = party disko.
+5. Ketuk **Rekam** untuk mulai (720p + suara), ketuk lagi untuk berhenti - file
+   langsung terunduh.
 
 Akses kamera butuh **HTTPS** (Vercel/GitHub Pages sudah otomatis) atau `localhost`.
 
@@ -50,16 +48,17 @@ Timpa file di HP/Termux itu **cuma mengubah file di HP lu**. Website di Vercel m
 isi dari **repo GitHub** - jadi update baru nempel kalau file barunya sudah masuk ke
 GitHub (upload atau `git push`). Setelah GitHub berubah, Vercel otomatis deploy ±1 menit.
 
-**Cara ngecek udah keupdate apa belum:** buka situs lu, harusnya ada **6 tombol** dan salah
-satunya **"Tema: Kode"**. Kalau tombol Tema tidak ada, berarti versi lama: belum masuk
-GitHub, atau cache browser (solusi: tarik ke atas buat refresh, atau buka
-`https://situs-lu.vercel.app/?v=2`).
+**Cara ngecek udah keupdate apa belum:** buka situs lu, harusnya cuma ada **5 tombol**
+(Nyalakan Kamera, Ganti, Tracking, Rekam, Layar Penuh) dan **tidak ada tombol "Tema"**
+lagi - background-nya kamera langsung. Kalau tombol Tema masih ada, berarti versi lama:
+belum masuk GitHub, atau cache browser (solusi: tarik ke atas buat refresh, atau buka
+`https://situs-lu.vercel.app/?v=3`).
 
 ## Deploy pertama kali - semua bisa dari HP
 
 ### Cara 1: Upload langsung di GitHub (paling gampang, tanpa Termux)
 
-1. Download `gesturecam.zip` dari chat ini, extract pakai aplikasi Zip/Files di HP -
+1. Download `morpose.zip` dari chat ini, extract pakai aplikasi Zip/Files di HP -
    isinya: `index.html`, `README.md`, `LICENSE`, `vercel.json`, `.gitignore`.
 2. Kalau **belum punya repo**: buka github.com di browser HP - tombol **+** kanan atas -
    **New repository** - kasih nama (misal `gesturecam`) - pilih **Public** - jangan centang
@@ -82,8 +81,8 @@ termux-setup-storage          # tap Izinkan, biar bisa akses folder Download
 
 # ambil file baru dari Download, extract
 cd ~
-unzip ~/storage/downloads/gesturecam.zip -d gesturecam
-cd gesturecam
+unzip ~/storage/downloads/morpose.zip -d morpose
+cd morpose
 
 # sambungkan ke repo GitHub lu (ganti USERNAME dan NAMA-REPO)
 git init
@@ -103,7 +102,7 @@ Token ini cukup dibuat sekali; Termux biasanya mengingatnya untuk push berikutny
 Kalau lu sebelumnya sudah pernah push dan clone-nya masih ada di Termux, tinggal:
 
 ```bash
-cd ~/gesturecam            # atau nama folder repo lu
+cd ~/morpose                # atau nama folder repo lu
 cp ~/storage/downloads/index.html .    # timpa file yang mau diupdate
 git add -A && git commit -m "update" && git push
 ```
