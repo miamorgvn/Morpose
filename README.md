@@ -1,24 +1,30 @@
 # Morpose
 
-Kamera gestur di browser: kamera full-screen native (mulus, stabil 30fps), deteksi tangan
-(MediaPipe) yang bisa di-on/off, efek gestur, dan party light cutout lewat gestur.
-Murni web - satu file `index.html`, tanpa build step, tanpa framework.
+Kamera gestur di browser: kamera full-screen native (mulus, stabil 30fps), efek gestur
+otomatis (MediaPipe), kerangka tangan yang bisa di-on/off, dan party light cutout lewat
+gestur. Murni web - satu file `index.html`, tanpa build step, tanpa framework.
 
 ## Fitur web
 
 - **Kamera full-screen native**: video langsung dari hardware lewat `<video>` element
   (bukan canvas), jadi tetap lancar 30fps walau HP kentang. Canvas efek transparan
   di atasnya cuma digambar pas ada efek aktif - sisanya nyaris tanpa beban CPU.
-- **Hand tracking bisa ON/OFF** (tombol **Tracking**, default OFF biar buka aplikasi
-  ringan). Kalau OFF: kamera polos, CPU aman. Kalau ON: MediaPipe HandLandmarker
-  (2 tangan) jalan dengan kerangka tangan + label kiri/kanan + jumlah jari. Deteksi
-  dibatasi ±15 fps biar hemat.
-- **Efek gestur** (nyala kalau gestur stabil ±0,2 detik, jadi transisi tangan ga bikin
-  efek saling nabrak):
+- **Efek gestur jalan otomatis**: begitu kamera nyala, MediaPipe HandLandmarker (2 tangan)
+  langsung diload dan deteksi jalan di belakang layar - tinggal pose, efek keluar sendiri.
+- **Tombol Visual = kerangka tangan doang**: ON/OFF-nya CUMA nampilin/nyembunyiin kerangka
+  tangan + label (buat rekaman bersih). Efek gestur **tetap jalan** walau Visual OFF -
+  deteksi tidak ikut mati.
+- **Tracking nempel ke tangan (kalinibrasi baru)**: frame yang dianalisis model digambar
+  dulu ke kanvas perantara, jadi orientasinya dijamin persis sama dengan yang tampil di
+  layar; posisi video di-mapping dari box element yang ke-render (bukan ukuran window).
+  Kerangka juga dihaluskan (interpolasi 60 fps) biar ga ngaret ngikutin tangan, dan
+  deteksi skor rendah dibuang biar ga ada "kerangka hantu" nyasar.
+- **Efek ngikut tangan**: hati muncul dari telapak tangan, melayang ke atas. Hujan+petir
+  tetap satu layar (memang hujannya ya). Efek baru nyala kalau gestur stabil ±0,2 detik:
   | Gestur | Efek |
   |---|---|
   | Jempol ke bawah (mengepal) | Hujan + petir |
-  | Love (jempol + telunjuk nempel, atau hati dua tangan) | Spam hati |
+  | Love (jempol + telunjuk nempel, atau hati dua tangan) | Spam hati dari telapak |
   | Metal (telunjuk + kelingking) | **Party light** - badan di-cutout, background diganti lampu disko (ibarat pasang greenscreen lalu diisi efek party) |
 - **Party light cutout**: pas gestur metal, badan lu dipotong dari background pakai selfie
   segmentation dan background aslinya diganti lampu disko (bola cahaya + laser) - cahaya
@@ -26,15 +32,15 @@ Murni web - satu file `index.html`, tanpa build step, tanpa framework.
 - **Rekam HD 720p**: video di-encode 8 Mbps (sebelumnya default rendah = burik) di
   kanvas rekaman 720x1280, 30fps, **termasuk audio mic**. Format mengikuti yang
   didukung browser: `mp4` (H.264, langsung bisa masuk CapCut) duluan, fallback `.webm`.
-- **Mobile-first**: tombol-tombolnya ringkes - Nyalakan Kamera, Ganti, Tracking, Rekam,
+- **Mobile-first**: tombol-tombolnya ringkes - Nyalakan Kamera, Ganti, Visual, Rekam,
   Layar Penuh.
 
 ## Cara pakai
 
 1. Buka situsnya.
-2. Ketuk **Nyalakan Kamera**, izinkan akses kamera.
-3. (Opsional) Ketuk **Tracking** untuk nyalain deteksi tangan + efek gestur.
-4. Tunjukkan tangan: jempol bawah = hujan+petir, love = hati, metal = party disko.
+2. Ketuk **Nyalakan Kamera**, izinkan akses kamera. Efek gestur langsung aktif otomatis.
+3. (Opsional) Ketuk **Visual** buat sembunyiin kerangka tangan - efek tetap jalan.
+4. Tunjukkan tangan: jempol bawah = hujan+petir, love = hati dari telapak, metal = party disko.
 5. Ketuk **Rekam** untuk mulai (720p + suara), ketuk lagi untuk berhenti - file
    langsung terunduh.
 
@@ -49,10 +55,10 @@ isi dari **repo GitHub** - jadi update baru nempel kalau file barunya sudah masu
 GitHub (upload atau `git push`). Setelah GitHub berubah, Vercel otomatis deploy ±1 menit.
 
 **Cara ngecek udah keupdate apa belum:** buka situs lu, harusnya cuma ada **5 tombol**
-(Nyalakan Kamera, Ganti, Tracking, Rekam, Layar Penuh) dan **tidak ada tombol "Tema"**
+(Nyalakan Kamera, Ganti, Visual, Rekam, Layar Penuh) dan **tidak ada tombol "Tema"**
 lagi - background-nya kamera langsung. Kalau tombol Tema masih ada, berarti versi lama:
 belum masuk GitHub, atau cache browser (solusi: tarik ke atas buat refresh, atau buka
-`https://situs-lu.vercel.app/?v=3`).
+`https://situs-lu.vercel.app/?v=4`).
 
 ## Deploy pertama kali - semua bisa dari HP
 

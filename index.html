@@ -19,7 +19,7 @@
   #cam{ position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
     background:#000; display:none; }
   #cam.mirror{ transform:scaleX(-1); }
-  #fx{ position:fixed; inset:0; pointer-events:none; z-index:10; }
+  #fx{ position:fixed; inset:0; width:100%; height:100%; pointer-events:none; z-index:10; }
 
   .chip{ position:fixed; z-index:30; background:var(--panel); border:1px solid var(--line);
     color:var(--txt); border-radius:10px; padding:6px 12px; font-size:12px;
@@ -68,7 +68,7 @@
 <div id="controls">
   <button id="btnCam" class="btn primary">Nyalakan Kamera</button>
   <button id="btnFlip" class="btn" disabled>Ganti</button>
-  <button id="btnTrack" class="btn track" disabled>Tracking: OFF</button>
+  <button id="btnTrack" class="btn track on" disabled>Visual: ON</button>
   <button id="btnRec" class="btn rec" disabled><span class="dot"></span>Rekam</button>
   <button id="btnFull" class="btn">Layar Penuh</button>
 </div>
@@ -88,7 +88,7 @@ const recChip = $("recChip"), hintEl = $("hint");
 
 let W = 0, H = 0, DPR = 1;
 let camOn = false, facing = "user";
-let trackingOn = false;
+let visualOn = true;    // tombol Visual cuma ngatur kerangka tangan; efek gestur selalu jalan
 let recording = false, recorder = null, recChunks = [], micStream = null;
 let tracker = null, trackerLoading = false;
 let segmenter = null, segmenterLoading = false;
@@ -116,6 +116,11 @@ const REC_W = 720, REC_H = 1280;
 const recCan = document.createElement("canvas");
 recCan.width = REC_W; recCan.height = REC_H;
 const recCtx = recCan.getContext("2d");
+// kanvas perantara deteksi: frame video digambar ke sini dulu baru dianalisis,
+// jadi frame yang dilihat model = PERSIS yang tampil di layar (orientasi &
+// rasio selalu sinkron - ini yang bikin kerangka tangan ga meleset lagi)
+const detCan = document.createElement("canvas");
+const detCtx = detCan.getContext("2d");
 
 /* ================= pengenal gestur ================= */
 const R = { EXTEND: 1.10, THUMB_OUT: 0.62, THUMB_DOWN: 0.35, PINCH: 0.30,
@@ -203,7 +208,10 @@ async function startCam() {
     btnCam.textContent = "Matikan Kamera";
     btnCam.classList.add("on");
     btnFlip.disabled = false; btnRec.disabled = false; btnTrack.disabled = false;
-    showHint("Kamera aktif. Tracking tangan bisa dinyalain di tombol Tracking.", 3200);
+    // efek gestur jalan otomatis: model diload begitu kamera nyala
+    loadTracker();
+    loadSegmenter();
+    showHint("Kamera aktif. Efek gestur jalan otomatis: jempol bawah, love, metal.", 3200);
   } catch (e) {
     camOn = false;
     showHint("Kamera gagal dibuka (" + (e.name || "error") + "). Izinkan kamera di browser lalu coba lagi.", 6000);
@@ -224,7 +232,6 @@ function stopCam() {
   camOn = false; hands = [];
   video.style.display = "none";
   resetFx();
-  if (trackingOn) toggleTracking(true);
   btnCam.textContent = "Nyalakan Kamera";
   btnCam.classList.remove("on");
   btnFlip.disabled = true; btnRec.disabled = true; btnTrack.disabled = true;
@@ -270,16 +277,16 @@ async function loadTracker() {
     };
     try { tracker = await vision.HandLandmarker.createFromOptions(files, opts("GPU")); }
     catch (e) { tracker = await vision.HandLandmarker.createFromOptions(files, opts("CPU")); }
-    if (trackingOn) showHint("Deteksi tangan siap. Jempol bawah = hujan+petir, love = hati, metal = party disko.", 5000);
+    if (camOn) showHint("Efek gestur siap: jempol bawah = hujan+petir, love = hati, metal = party disko.", 5000);
   } catch (e) {
     tracker = null;
-    if (trackingOn) showHint("Tracking gagal dimuat (koneksi?), kamera tetap jalan.", 5000);
+    if (camOn) showHint("Model efek gagal dimuat (koneksi?), kamera tetap jalan.", 5000);
   }
   trackerLoading = false;
 }
 
 // segmenter buat party light: badan di-cutout dari background pakai selfie
-// segmentation, dimuat pas tracking dinyalain, dipakai pas gestur metal
+// segmentation, diload otomatis pas kamera nyala, dipakai pas gestur metal
 async function loadSegmenter() {
   if (segmenter || segmenterLoading) return;
   segmenterLoading = true;
@@ -309,7 +316,7 @@ function runSegmenter() {
     const ts = performance.now();
     if (ts > lastSegTs) {
       lastSegTs = ts;
-      const res = segmenter.detectForVideo(video, ts);
+      const res = segmenter.detectForVideo(detCan, ts);
       const masks = res && res.confidenceMasks;
       if (masks && masks.length) {
         const data = masks[0].getAsFloat32Array();
@@ -331,12 +338,19 @@ function runSegmenter() {
 }
 
 /* ================= geometri layar ================= */
-// posisi video di layar: cover (isi penuh, potong sisi) - sama dengan object-fit:cover
+// Posisi video di layar diambil LANGSUNG dari box element yang ke-render
+// (getBoundingClientRect), bukan dari window.innerWidth/innerHeight. Cover
+// mapping-nya jadi selalu identik dengan object-fit:cover di layar - apapun
+// kondisi viewport (url bar, fullscreen, rotasi) - kerangka tangan ga meleset.
 function camRect() {
   const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
-  const s = Math.max(W / vw, H / vh);
-  return { vw: vw, vh: vh, s: s, dw: vw * s, dh: vh * s,
-           dx: (W - vw * s) / 2, dy: (H - vh * s) / 2 };
+  const r = video.getBoundingClientRect();
+  const bw = r.width || W, bh = r.height || H;
+  const s = Math.max(bw / vw, bh / vh);
+  const dw = vw * s, dh = vh * s;
+  return { vw: vw, vh: vh, dw: dw, dh: dh,
+           dx: (bw - dw) / 2, dy: (bh - dh) / 2,
+           bx: r.left, by: r.top, bw: bw, bh: bh };
 }
 
 function toHands(res) {
@@ -347,13 +361,15 @@ function toHands(res) {
   const hnd = res && (res.handedness || res.handednesses) || [];
   const raw = [];
   for (let i = 0; i < lms.length; i++) {
+    const cat = hnd[i] && hnd[i][0];
+    // buang deteksi ngawur (skor rendah) biar ga ada "kerangka hantu" nyasar
+    if (cat && cat.score < 0.45) continue;
     const pts = [];
     for (let k = 0; k < lms[i].length; k++) {
-      let lx = cr.dx + lms[i][k].x * cr.dw, ly = cr.dy + lms[i][k].y * cr.dh;
-      if (mirror) lx = W - lx;
-      pts.push({ x: lx, y: ly });
+      const nx = cr.dx + lms[i][k].x * cr.dw, ny = cr.dy + lms[i][k].y * cr.dh;
+      const lx = mirror ? cr.bw - nx : nx;
+      pts.push({ x: cr.bx + lx, y: cr.by + ny });
     }
-    const cat = hnd[i] && hnd[i][0];
     const name = cat ? cat.categoryName : "Left";
     raw.push({ pts: pts, isLeft: mirror ? name === "Left" : name === "Right" });
   }
@@ -383,7 +399,7 @@ function makeBolt(w, h) {
   return pts;
 }
 
-function updateEffects(now, dt, w, h) {
+function updateEffects(now, dt, w, h, hands) {
   const rainOn = now < fx.rainUntil, loveOn = now < fx.loveUntil;
   if (rainOn) {
     if (fx.drops.length < maxDrops(w, h)) {
@@ -401,8 +417,13 @@ function updateEffects(now, dt, w, h) {
   }
   if (loveOn && fx.hearts.length < maxHearts(w, h)) {
     for (let i = 0; i < 2; i++) {
+      // hati muncul dari telapak tangan (ngikut tracking), melayang ke atas.
+      // Kalau pas itu tangan ga kebaca, fallback muncul dari bawah layar.
+      const src = hands && hands.length ? hands[(Math.random() * hands.length) | 0] : null;
+      const px = src ? src.pts[9].x + (Math.random() - 0.5) * 80 : Math.random() * w;
+      const py = src ? src.pts[9].y + 14 : h + 20;
       fx.hearts.push({
-        x: Math.random() * w, y: h + 20, v: 130 + Math.random() * 220,
+        x: px, y: py, v: 130 + Math.random() * 220,
         s: 18 + Math.random() * 30, c: HEART_COLORS[(Math.random() * HEART_COLORS.length) | 0],
         sway: 8 + Math.random() * 22, ph: Math.random() * 6.28, life: 1
       });
@@ -469,11 +490,31 @@ function drawEffects(now, dt, w, h) {
   }
 }
 
+// Halusin posisi kerangka: deteksi jalan ±15 fps tapi gambar 60 fps, jadi
+// antar deteksi titik-titik diinterpolasi - kerangka ngikutin tangan secara
+// halus, ga "ngaret". Lompatan besar (tangan pindah cepat) langsung snap.
+function smoothHands(dt) {
+  const k = Math.min(1, dt * 18);
+  const snap = Math.min(W, H) * 0.25;
+  for (let i = 0; i < hands.length; i++) {
+    const hd = hands[i];
+    if (!hd.disp || hd.disp.length !== hd.pts.length) {
+      hd.disp = hd.pts.map(function (p) { return { x: p.x, y: p.y }; });
+      continue;
+    }
+    for (let j = 0; j < hd.pts.length; j++) {
+      const t = hd.pts[j], d = hd.disp[j];
+      if (Math.abs(t.x - d.x) > snap || Math.abs(t.y - d.y) > snap) { d.x = t.x; d.y = t.y; }
+      else { d.x += (t.x - d.x) * k; d.y += (t.y - d.y) * k; }
+    }
+  }
+}
+
 function drawSkeleton() {
   const u = Math.max(0.7, W / 360);
   ctx.lineCap = "round"; ctx.lineJoin = "round";
   for (let i = 0; i < hands.length; i++) {
-    const hd = hands[i], p = hd.pts;
+    const hd = hands[i], p = hd.disp || hd.pts;
     ctx.strokeStyle = "rgba(255,255,255,0.8)"; ctx.lineWidth = 2 * u;
     ctx.beginPath();
     for (let k = 0; k < CONN.length; k++) {
@@ -560,13 +601,13 @@ function paintDisco(now) {
   // badan: video dipotong pakai mask di kanvas bantu, lalu digambar di atas lampu
   tmpCtx.clearRect(0, 0, W, H);
   tmpCtx.save();
-  if (mirror) { tmpCtx.translate(W, 0); tmpCtx.scale(-1, 1); }
+  if (mirror) { tmpCtx.translate(cr.bw, 0); tmpCtx.scale(-1, 1); }
   tmpCtx.drawImage(video, cr.dx, cr.dy, cr.dw, cr.dh);
   tmpCtx.restore();
 
   tmpCtx.globalCompositeOperation = "destination-in";
   tmpCtx.save();
-  if (mirror) { tmpCtx.translate(W, 0); tmpCtx.scale(-1, 1); }
+  if (mirror) { tmpCtx.translate(cr.bw, 0); tmpCtx.scale(-1, 1); }
   tmpCtx.drawImage(maskCan, cr.dx, cr.dy, cr.dw, cr.dh);
   tmpCtx.restore();
   tmpCtx.globalCompositeOperation = "source-over";
@@ -590,26 +631,23 @@ resize();
 btnCam.addEventListener("click", function () { camOn ? stopCam() : startCam(); });
 btnFlip.addEventListener("click", flipCam);
 
-function toggleTracking(silent) {
-  if (trackingOn) {
-    trackingOn = false;
-    hands = [];
-    resetFx();
-    btnTrack.textContent = "Tracking: OFF";
+// Tombol Visual: CUMA ngatur kerangka tangan keliatan apa nggak.
+// Efek gestur (hujan, hati, party) tetap jalan walau visualnya dimatiin -
+// deteksi tetap berjalan di belakang layar.
+function toggleVisual(silent) {
+  if (visualOn) {
+    visualOn = false;
+    btnTrack.textContent = "Visual: OFF";
     btnTrack.classList.remove("on");
-    if (!silent) showHint("Hand tracking mati - kamera polos ringan.", 2200);
+    if (!silent) showHint("Kerangka tangan mati - efek gestur tetap jalan.", 2400);
   } else {
-    trackingOn = true;
-    btnTrack.textContent = "Tracking: ON";
+    visualOn = true;
+    btnTrack.textContent = "Visual: ON";
     btnTrack.classList.add("on");
-    if (!silent) {
-      showHint("Tracking nyala - memuat model...", 2000);
-      loadTracker();
-      loadSegmenter();
-    }
+    if (!silent) showHint("Kerangka tangan nampil. Efek gestur tetap jalan.", 2400);
   }
 }
-btnTrack.addEventListener("click", function () { if (camOn) toggleTracking(false); });
+btnTrack.addEventListener("click", function () { if (camOn) toggleVisual(false); });
 
 btnFull.addEventListener("click", function () {
   try {
@@ -704,13 +742,20 @@ function stepDeb(k, present) {
 }
 
 function detect() {
-  if (!trackingOn || !tracker || !camOn || video.readyState < 2 || video.currentTime === lastVT) return;
+  if (!tracker || !camOn || video.readyState < 2 || video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   vFrame++;
   if (vFrame % 2) return;   // deteksi tiap 2 frame video (±15 fps) biar ringan
   try {
+    // gambar frame video ke kanvas perantara dulu: frame yang dianalisis model
+    // dijamin identik sama yang tampil di layar (orientasi & rasio sama persis)
+    if (detCan.width !== video.videoWidth || detCan.height !== video.videoHeight) {
+      detCan.width = video.videoWidth;
+      detCan.height = video.videoHeight;
+    }
+    detCtx.drawImage(video, 0, 0);
     const now = performance.now();
-    const res = tracker.detectForVideo(video, now);
+    const res = tracker.detectForVideo(detCan, now);
     hands = toHands(res);
     let rain = false, love = false, metal = false;
     for (let i = 0; i < hands.length; i++) {
@@ -737,19 +782,20 @@ function loop(now) {
   if (camOn) {
     detect();
     if (now < fx.discoUntil) paintDisco(now);
-    if (trackingOn) {
-      updateEffects(now, dt, W, H);
-      drawEffects(now, dt, W, H);
+    // efek gestur SELALU jalan (ga ngikutin tombol Visual);
+    // kerangka tangan cuma digambar pas Visual ON
+    updateEffects(now, dt, W, H, hands);
+    drawEffects(now, dt, W, H);
+    if (visualOn && hands.length) {
+      smoothHands(dt);
       drawSkeleton();
-    } else {
-      hands = [];
     }
   }
   if (recording) drawRecFrame();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-showHint("Nyalakan kamera buat mulai. Tracking buat efek gestur: hujan+petir, love, party disko.", 4200);
+showHint("Nyalain kamera - efek gestur jalan otomatis (jempol bawah, love, metal). Tombol Visual: kerangka tangan.", 5000);
 </script>
 </body>
 </html>
